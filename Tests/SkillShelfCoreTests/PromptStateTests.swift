@@ -204,7 +204,7 @@ struct AppModelPromptTests {
         let model = AppModel(layout: f.layout, runner: runner)
         model.snapshot = f.snapshot()
         let entry = try #require(model.snapshot.entries.first)
-        model.selection = entry.id
+        model.selection = [entry.id]
         model.requestDelete(entry)
         model.requestPush(entry)
         model.prompts.instructions = model.snapshot.prompts
@@ -225,15 +225,15 @@ struct AppModelPromptTests {
         #expect(await runner.calls == 2)
         #expect(model.snapshot.generation == 2)
         #expect(!model.isScanning)
-        #expect(model.selection == entry.id)
-        #expect(model.deleteRequest?.entry.id == entry.id)
-        #expect(model.pushRequest?.entry.id == entry.id)
+        #expect(model.selection == [entry.id])
+        #expect(model.deleteRequest?.entries.map(\.id) == [entry.id])
+        #expect(model.pushRequest?.entries.map(\.id) == [entry.id])
         #expect(model.prompts.selection == prompt.id)
         #expect(model.prompts.contentGeneration == 2)
         #expect(model.prompts.instructions == model.snapshot.prompts)
         model.sidebar = .prompts(.codex)
         #expect(model.rows.isEmpty)
-        #expect(model.selection == nil)
+        #expect(model.selection.isEmpty)
         #expect(model.prompts.selection == prompt.id)
     }
 

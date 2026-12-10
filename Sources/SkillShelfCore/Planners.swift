@@ -177,6 +177,143 @@ public enum DeletePlanner {
         let parent = (path as NSString).deletingLastPathComponent
         return parent == layout.agentsSkills ? (path as NSString).lastPathComponent : nil
     }
+
+    public static func batchPlan(for entries: [SkillEntry], in snapshot: Snapshot, layout: Layout) -> BatchDeletePlan {
+        var blocked: [BatchDeleteBlocked] = []
+        var linkOnlyItems: [PathExpectation] = []
+        var linkOnlySeen = Set<String>()
+        var everywhereItems: [PathExpectation] = []
+        var everywhereSeen = Set<String>()
+        var lockKeys: [String] = []
+        var lockKeySeen = Set<String>()
+        var uninstalls: [PluginUninstall] = []
+        var uninstallSeen = Set<String>()
+        var linkEntryCount = 0
+        var folderOrAllEntryCount = 0
+
+        for entry in entries {
+            switch plan(for: entry, in: snapshot, layout: layout) {
+            case .blocked(let reason):
+                blocked.append(BatchDeleteBlocked(entry: entry, reason: reason))
+            case .options(let options):
+                var handledLink = false
+                for option in options {
+                    switch option.action {
+                    case .uninstall(let uninstall):
+                        if uninstallSeen.insert("\(uninstall.plugin.owner.rawValue):\(uninstall.plugin.id)").inserted {
+                            uninstalls.append(uninstall)
+                        }
+                    case .trash(let items, let key):
+                        if option.title == "Remove this link" {
+                            handledLink = true
+                            linkEntryCount += 1
+                            for item in items where linkOnlySeen.insert(item.path).inserted {
+                                linkOnlyItems.append(item)
+                            }
+                        } else if option.title == "Delete everywhere" || option.title == "Remove all links" {
+                            folderOrAllEntryCount += 1
+                            for item in items where everywhereSeen.insert(item.path).inserted {
+                                everywhereItems.append(item)
+                            }
+                            if let key, lockKeySeen.insert(key).inserted {
+                                lockKeys.append(key)
+                            }
+                        }
+                    }
+                }
+                if handledLink && options.count == 1 {
+                    for option in options {
+                        if case .trash(let items, _) = option.action {
+                            for item in items where everywhereSeen.insert(item.path).inserted {
+                                everywhereItems.append(item)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        var resultOptions: [BatchDeleteOption] = []
+        if !linkOnlyItems.isEmpty && folderOrAllEntryCount == 0 && uninstalls.isEmpty {
+            resultOptions.append(BatchDeleteOption(
+                title: "Remove \(linkOnlyItems.count) link\(linkOnlyItems.count == 1 ? "" : "s")",
+                detail: "Moves only the selected links to the Trash. Skill folders stay.",
+                items: linkOnlyItems,
+                lockKeys: [],
+                uninstalls: []
+            ))
+        } else {
+            if !linkOnlyItems.isEmpty && linkEntryCount == entries.count - blocked.count && uninstalls.isEmpty {
+                resultOptions.append(BatchDeleteOption(
+                    title: "Remove \(linkOnlyItems.count) selected link\(linkOnlyItems.count == 1 ? "" : "s")",
+                    detail: "Moves only the selected links to the Trash. Skill folders stay.",
+                    items: linkOnlyItems,
+                    lockKeys: [],
+                    uninstalls: []
+                ))
+            }
+            if !everywhereItems.isEmpty || !uninstalls.isEmpty {
+                var detailParts: [String] = []
+                if !everywhereItems.isEmpty {
+                    let folders = everywhereItems.filter { $0.linkDestination == nil }.count
+                    let links = everywhereItems.count - folders
+                    if folders > 0 && links > 0 {
+                        detailParts.append("Moves \(folders) folder\(folders == 1 ? "" : "s") and \(links) link\(links == 1 ? "" : "s") to the Trash.")
+                    } else if folders > 0 {
+                        detailParts.append("Moves \(folders) folder\(folders == 1 ? "" : "s") to the Trash.")
+                    } else if links > 0 {
+                        detailParts.append("Moves \(links) link\(links == 1 ? "" : "s") to the Trash.")
+                    }
+                }
+                if !uninstalls.isEmpty {
+                    detailParts.append("Uninstalls \(uninstalls.count) plugin\(uninstalls.count == 1 ? "" : "s").")
+                }
+                let title: String
+                if !everywhereItems.isEmpty && !uninstalls.isEmpty {
+                    title = "Delete selected everywhere & uninstall plugins"
+                } else if !uninstalls.isEmpty {
+                    title = "Uninstall \(uninstalls.count) plugin\(uninstalls.count == 1 ? "" : "s")"
+                } else if everywhereItems.contains(where: { $0.linkDestination == nil }) {
+                    title = "Delete everywhere"
+                } else {
+                    title = "Remove all links"
+                }
+                resultOptions.append(BatchDeleteOption(
+                    title: title,
+                    detail: detailParts.joined(separator: " "),
+                    items: everywhereItems,
+                    lockKeys: lockKeys,
+                    uninstalls: uninstalls
+                ))
+            }
+        }
+        return BatchDeletePlan(blocked: blocked, options: resultOptions)
+    }
+}
+
+public struct BatchDeleteBlocked: Sendable, Hashable, Identifiable {
+    public let entry: SkillEntry
+    public let reason: String
+    public var id: String { entry.id }
+}
+
+public struct BatchDeleteOption: Sendable, Hashable, Identifiable {
+    public let title: String
+    public let detail: String
+    public let items: [PathExpectation]
+    public let lockKeys: [String]
+    public let uninstalls: [PluginUninstall]
+
+    public var id: String { title }
+
+    public var affectedPaths: [String] {
+        items.map(\.path) + uninstalls.flatMap(\.skills)
+    }
+}
+
+public struct BatchDeletePlan: Sendable {
+    public let blocked: [BatchDeleteBlocked]
+    public let options: [BatchDeleteOption]
 }
 
 public struct PushStep: Sendable, Hashable, Identifiable {
@@ -193,6 +330,50 @@ public struct PushStep: Sendable, Hashable, Identifiable {
     public var id: HarnessID { harness }
 }
 
+public struct BatchPushItem: Sendable, Identifiable {
+    public let entry: SkillEntry
+    public let result: PushPlanner.Result
+
+    public var id: String { entry.id }
+
+    public var linkCount: Int {
+        guard case .steps(let steps) = result else { return 0 }
+        return steps.filter { if case .link = $0.outcome { true } else { false } }.count
+    }
+
+    public var conflictCount: Int {
+        guard case .steps(let steps) = result else { return 0 }
+        return steps.filter { if case .conflict = $0.outcome { true } else { false } }.count
+    }
+}
+
+public struct BatchPushPlan: Sendable {
+    public let items: [BatchPushItem]
+
+    public var allSteps: [PushStep] {
+        items.flatMap { item -> [PushStep] in
+            guard case .steps(let steps) = item.result else { return [] }
+            return steps
+        }
+    }
+
+    public var linkCount: Int {
+        items.reduce(0) { $0 + $1.linkCount }
+    }
+
+    public var conflictCount: Int {
+        items.reduce(0) { $0 + $1.conflictCount }
+    }
+
+    public var blockedCount: Int {
+        items.filter { if case .blocked = $0.result { true } else { false } }.count
+    }
+
+    public var eligibleCount: Int {
+        items.filter { $0.linkCount > 0 }.count
+    }
+}
+
 public enum PushPlanner {
     public enum Result: Sendable {
         case blocked(String)
@@ -203,20 +384,44 @@ public enum PushPlanner {
         case none, match, other(String)
     }
 
+    public static func batchPlan(for entries: [SkillEntry], in snapshot: Snapshot, layout: Layout) -> BatchPushPlan {
+        var claimed: [String: (target: String, displayRoot: String)] = [:]
+        var seenTargets = Set<String>()
+        var items: [BatchPushItem] = []
+
+        for entry in entries {
+            if let resolved = entry.resolvedPath, !seenTargets.insert(resolved).inserted {
+                continue
+            }
+            let result = plan(for: entry, in: snapshot, layout: layout, claimed: &claimed)
+            items.append(BatchPushItem(entry: entry, result: result))
+        }
+        return BatchPushPlan(items: items)
+    }
+
     public static func plan(for entry: SkillEntry, in snapshot: Snapshot, layout: Layout) -> Result {
+        var claimed: [String: (target: String, displayRoot: String)] = [:]
+        return plan(for: entry, in: snapshot, layout: layout, claimed: &claimed)
+    }
+
+    private static func plan(
+        for entry: SkillEntry,
+        in snapshot: Snapshot,
+        layout: Layout,
+        claimed: inout [String: (target: String, displayRoot: String)]
+    ) -> Result {
         guard let target = entry.resolvedPath else { return .blocked("This link is broken.") }
         guard entry.root.kind == .user, entry.protection == .none else {
             return .blocked("Built-in, managed and plugin skills belong to their harness and cannot be pushed.")
         }
         let name = (target as NSString).lastPathComponent
-        var planned = Set<String>()
         var steps: [PushStep] = []
         for harness in snapshot.harnesses {
             let roots = (snapshot.harnessRoots[harness] ?? []).filter { !$0.thirdParty }.map(\.root.path)
             var matchRoot: String?
             var clash: String?
             for root in roots {
-                switch inspect(root: root, name: name, target: target, planned: planned) {
+                switch inspect(root: root, name: name, target: target, claimed: claimed) {
                 case .none: break
                 case .match: matchRoot = matchRoot ?? root
                 case .other(let reason): clash = clash ?? "\(reason) in \(layout.display(root))."
@@ -230,17 +435,33 @@ public enum PushPlanner {
             } else {
                 let pushRoot = layout.pushRoot(for: harness)
                 let physicalRoot = physical(pushRoot)
-                outcome = .link(path: pushRoot + "/" + name, destination: Paths.relative(from: physicalRoot, to: target))
-                planned.insert(physicalRoot + "/" + name)
+                let physicalPath = physicalRoot + "/" + name
+                if let existing = claimed[physicalPath] {
+                    if existing.target == target {
+                        outcome = .present(via: existing.displayRoot)
+                    } else {
+                        outcome = .conflict("Another selected skill already links to \(layout.display(pushRoot)).")
+                    }
+                } else {
+                    outcome = .link(path: pushRoot + "/" + name, destination: Paths.relative(from: physicalRoot, to: target))
+                    claimed[physicalPath] = (target: target, displayRoot: layout.display(pushRoot))
+                }
             }
             steps.append(PushStep(harness: harness, outcome: outcome, target: target))
         }
         return .steps(steps)
     }
 
-    static func inspect(root: String, name: String, target: String, planned: Set<String>) -> Found {
+    static func inspect(
+        root: String,
+        name: String,
+        target: String,
+        claimed: [String: (target: String, displayRoot: String)]
+    ) -> Found {
         let path = root + "/" + name
-        if planned.contains(physical(root) + "/" + name) { return .match }
+        if let existing = claimed[physical(root) + "/" + name] {
+            return existing.target == target ? .match : .other("Another selected skill named \(name) is planned")
+        }
         let files = FileManager.default
         let isLink = (try? files.destinationOfSymbolicLink(atPath: path)) != nil
         guard isLink || files.fileExists(atPath: path) else { return .none }

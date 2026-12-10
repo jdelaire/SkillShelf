@@ -11,20 +11,42 @@ enum SidebarItem: Hashable {
 }
 
 struct DeleteRequest: Identifiable {
-    let entry: SkillEntry
-    let result: DeletePlanner.Result
-    var id: String { entry.id }
+    enum Mode {
+        case single(entry: SkillEntry, result: DeletePlanner.Result)
+        case batch(entries: [SkillEntry], plan: BatchDeletePlan)
+    }
+
+    let id: String
+    let mode: Mode
+
+    var entries: [SkillEntry] {
+        switch mode {
+        case .single(let entry, _): [entry]
+        case .batch(let entries, _): entries
+        }
+    }
 }
 
 struct PushRequest: Identifiable {
-    let entry: SkillEntry
-    let result: PushPlanner.Result
-    var id: String { entry.id }
+    enum Mode {
+        case single(entry: SkillEntry, result: PushPlanner.Result)
+        case batch(entries: [SkillEntry], plan: BatchPushPlan)
+    }
+
+    let id: String
+    let mode: Mode
+
+    var entries: [SkillEntry] {
+        switch mode {
+        case .single(let entry, _): [entry]
+        case .batch(let entries, _): entries
+        }
+    }
 }
 
 struct OrganizeRequest: Identifiable {
     let id: String
-    let targetEntry: SkillEntry?
+    let targetEntries: [SkillEntry]?
     let keepRedundantLinks: Bool
     let resolutions: [String: String?]
     let plan: OrganizePlan
@@ -40,9 +62,9 @@ final class AppModel {
 
     var snapshot = Snapshot.empty
     var sidebar: SidebarItem? = .all {
-        didSet { if sidebar != oldValue { selection = nil } }
+        didSet { if sidebar != oldValue { selection.removeAll() } }
     }
-    var selection: String?
+    var selection: Set<String> = []
     var installationSelection: HarnessID?
     var search = ""
     var isScanning = false
@@ -94,9 +116,23 @@ final class AppModel {
         }
     }
 
+    var selectedRows: [HarnessRow] {
+        guard !selection.isEmpty else { return [] }
+        return rows.filter { selection.contains($0.id) }
+    }
+
     var selectedRow: HarnessRow? {
-        guard let selection else { return nil }
-        return rows.first { $0.id == selection }
+        let selected = selectedRows
+        return selected.count == 1 ? selected.first : nil
+    }
+
+    var selectedEntries: [SkillEntry] {
+        var seen = Set<String>()
+        var result: [SkillEntry] = []
+        for row in selectedRows where seen.insert(row.entry.id).inserted {
+            result.append(row.entry)
+        }
+        return result
     }
 
     var installedHarnessCount: Int {
@@ -176,45 +212,54 @@ final class AppModel {
             prompts.contentGeneration += 1
         }
         if let selection = prompts.selection, prompts.part(id: selection) == nil { prompts.selection = nil }
-        if let selection {
-            let stillVisible: Bool
+        if !selection.isEmpty {
+            let visibleIDs: Set<String>
             switch sidebar {
             case .harness(let harness):
-                stillVisible = snapshot.rows(for: harness).contains { $0.id == selection }
+                visibleIDs = Set(snapshot.rows(for: harness).map(\.id))
             case .shareable:
-                stillVisible = snapshot.shareableRows().contains { $0.id == selection }
+                visibleIDs = Set(snapshot.shareableRows().map(\.id))
             case .installations, .prompts:
-                stillVisible = false
+                visibleIDs = []
             case .all, nil:
-                stillVisible = snapshot.entry(id: selection) != nil
+                visibleIDs = Set(snapshot.entries.map(\.id))
             }
-            if !stillVisible { self.selection = nil }
+            selection.formIntersection(visibleIDs)
         }
         if let request = deleteRequest {
-            deleteRequest = snapshot.entry(id: request.entry.id).map {
-                DeleteRequest(entry: $0, result: DeletePlanner.plan(for: $0, in: snapshot, layout: layout))
+            let refreshed = request.entries.compactMap { snapshot.entry(id: $0.id) }
+            if refreshed.isEmpty {
+                deleteRequest = nil
+            } else if refreshed.count == 1, let single = refreshed.first {
+                deleteRequest = DeleteRequest(id: single.id, mode: .single(entry: single, result: DeletePlanner.plan(for: single, in: snapshot, layout: layout)))
+            } else {
+                deleteRequest = DeleteRequest(id: request.id, mode: .batch(entries: refreshed, plan: DeletePlanner.batchPlan(for: refreshed, in: snapshot, layout: layout)))
             }
         }
         if let request = pushRequest {
-            pushRequest = snapshot.entry(id: request.entry.id).map {
-                PushRequest(entry: $0, result: PushPlanner.plan(for: $0, in: snapshot, layout: layout))
+            let refreshed = request.entries.compactMap { snapshot.entry(id: $0.id) }
+            if refreshed.isEmpty {
+                pushRequest = nil
+            } else if refreshed.count == 1, let single = refreshed.first {
+                pushRequest = PushRequest(id: single.id, mode: .single(entry: single, result: PushPlanner.plan(for: single, in: snapshot, layout: layout)))
+            } else {
+                pushRequest = PushRequest(id: request.id, mode: .batch(entries: refreshed, plan: PushPlanner.batchPlan(for: refreshed, in: snapshot, layout: layout)))
             }
         }
         if let request = organizeRequest {
-            if let target = request.targetEntry {
-                organizeRequest = snapshot.entry(id: target.id).map {
-                    OrganizeRequest(
-                        id: request.id, targetEntry: $0, keepRedundantLinks: request.keepRedundantLinks,
-                        resolutions: request.resolutions,
-                        plan: OrganizePlanner.plan(
-                            in: snapshot, layout: layout, entries: [$0],
-                            keepRedundantLinks: request.keepRedundantLinks, resolutions: request.resolutions
-                        )
+            if let targets = request.targetEntries {
+                let refreshed = targets.compactMap { snapshot.entry(id: $0.id) }
+                organizeRequest = refreshed.isEmpty ? nil : OrganizeRequest(
+                    id: request.id, targetEntries: refreshed, keepRedundantLinks: request.keepRedundantLinks,
+                    resolutions: request.resolutions,
+                    plan: OrganizePlanner.plan(
+                        in: snapshot, layout: layout, entries: refreshed,
+                        keepRedundantLinks: request.keepRedundantLinks, resolutions: request.resolutions
                     )
-                }
+                )
             } else {
                 organizeRequest = OrganizeRequest(
-                    id: request.id, targetEntry: nil, keepRedundantLinks: request.keepRedundantLinks,
+                    id: request.id, targetEntries: nil, keepRedundantLinks: request.keepRedundantLinks,
                     resolutions: request.resolutions,
                     plan: OrganizePlanner.plan(
                         in: snapshot, layout: layout,
@@ -226,34 +271,56 @@ final class AppModel {
     }
 
     func requestDelete(_ entry: SkillEntry) {
-        guard canMutate else { return }
-        deleteRequest = DeleteRequest(entry: entry, result: DeletePlanner.plan(for: entry, in: snapshot, layout: layout))
+        requestDelete([entry])
+    }
+
+    func requestDelete(_ entries: [SkillEntry]) {
+        guard canMutate, !entries.isEmpty else { return }
+        if entries.count == 1, let entry = entries.first {
+            deleteRequest = DeleteRequest(id: entry.id, mode: .single(entry: entry, result: DeletePlanner.plan(for: entry, in: snapshot, layout: layout)))
+        } else {
+            let id = entries.map(\.id).sorted().joined(separator: ",")
+            deleteRequest = DeleteRequest(id: id, mode: .batch(entries: entries, plan: DeletePlanner.batchPlan(for: entries, in: snapshot, layout: layout)))
+        }
     }
 
     func requestPush(_ entry: SkillEntry) {
-        guard canMutate else { return }
-        pushRequest = PushRequest(entry: entry, result: PushPlanner.plan(for: entry, in: snapshot, layout: layout))
+        requestPush([entry])
     }
 
-    func requestOrganize(entry: SkillEntry? = nil, keepRedundantLinks: Bool = true) {
+    func requestPush(_ entries: [SkillEntry]) {
+        guard canMutate, !entries.isEmpty else { return }
+        if entries.count == 1, let entry = entries.first {
+            pushRequest = PushRequest(id: entry.id, mode: .single(entry: entry, result: PushPlanner.plan(for: entry, in: snapshot, layout: layout)))
+        } else {
+            let id = entries.map(\.id).sorted().joined(separator: ",")
+            pushRequest = PushRequest(id: id, mode: .batch(entries: entries, plan: PushPlanner.batchPlan(for: entries, in: snapshot, layout: layout)))
+        }
+    }
+
+    func requestOrganize(entry: SkillEntry, keepRedundantLinks: Bool = true) {
+        requestOrganize(entries: [entry], keepRedundantLinks: keepRedundantLinks)
+    }
+
+    func requestOrganize(entries: [SkillEntry]? = nil, keepRedundantLinks: Bool = true) {
         guard canMutate else { return }
-        let entries = entry.map { [$0] }
+        if let entries, entries.isEmpty { return }
         let plan = OrganizePlanner.plan(in: snapshot, layout: layout, entries: entries, keepRedundantLinks: keepRedundantLinks)
+        let id = entries.map { $0.map(\.id).sorted().joined(separator: ",") } ?? "all"
         organizeRequest = OrganizeRequest(
-            id: entry?.id ?? "all", targetEntry: entry, keepRedundantLinks: keepRedundantLinks,
+            id: id, targetEntries: entries, keepRedundantLinks: keepRedundantLinks,
             resolutions: [:], plan: plan
         )
     }
 
     func updateOrganize(keepRedundantLinks: Bool) {
         guard let request = organizeRequest else { return }
-        let entries = request.targetEntry.map { [$0] }
         let plan = OrganizePlanner.plan(
-            in: snapshot, layout: layout, entries: entries,
+            in: snapshot, layout: layout, entries: request.targetEntries,
             keepRedundantLinks: keepRedundantLinks, resolutions: request.resolutions
         )
         organizeRequest = OrganizeRequest(
-            id: request.id, targetEntry: request.targetEntry, keepRedundantLinks: keepRedundantLinks,
+            id: request.id, targetEntries: request.targetEntries, keepRedundantLinks: keepRedundantLinks,
             resolutions: request.resolutions, plan: plan
         )
     }
@@ -262,13 +329,12 @@ final class AppModel {
         guard let request = organizeRequest else { return }
         var resolutions = request.resolutions
         resolutions[name] = path
-        let entries = request.targetEntry.map { [$0] }
         let plan = OrganizePlanner.plan(
-            in: snapshot, layout: layout, entries: entries,
+            in: snapshot, layout: layout, entries: request.targetEntries,
             keepRedundantLinks: request.keepRedundantLinks, resolutions: resolutions
         )
         organizeRequest = OrganizeRequest(
-            id: request.id, targetEntry: request.targetEntry, keepRedundantLinks: request.keepRedundantLinks,
+            id: request.id, targetEntries: request.targetEntries, keepRedundantLinks: request.keepRedundantLinks,
             resolutions: resolutions, plan: plan
         )
     }
@@ -304,6 +370,19 @@ final class AppModel {
         await refresh()
     }
 
+    func performBatchDelete(_ option: BatchDeleteOption) async {
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await mutator.perform(option)
+            deleteRequest = nil
+            message = "\(option.title): done."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        await refresh()
+    }
+
     func push(_ steps: [PushStep]) async {
         isWorking = true
         defer { isWorking = false }
@@ -321,6 +400,12 @@ final class AppModel {
         revealPath(entry.entryPath)
     }
 
+    func reveal(_ entries: [SkillEntry]) {
+        let urls = entries.map { URL(fileURLWithPath: $0.entryPath) }
+        guard !urls.isEmpty else { return }
+        NSWorkspace.shared.activateFileViewerSelecting(urls)
+    }
+
     func revealPath(_ path: String) {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
@@ -333,5 +418,11 @@ final class AppModel {
     func openSkillFile(_ entry: SkillEntry) {
         guard let resolved = entry.resolvedPath else { return }
         NSWorkspace.shared.open(URL(fileURLWithPath: resolved + "/SKILL.md"))
+    }
+
+    func openSkillFiles(_ entries: [SkillEntry]) {
+        for entry in entries {
+            openSkillFile(entry)
+        }
     }
 }

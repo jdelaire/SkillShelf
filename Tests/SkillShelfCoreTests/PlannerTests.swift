@@ -205,4 +205,59 @@ import Testing
         }
         #expect(FileManager.default.fileExists(atPath: fixture.layout.path(".claude/skills/solo/SKILL.md")))
     }
+
+    @Test func batchPushLinksMultipleSkillsAndFlagsCrossSelectionConflict() throws {
+        let fixture = try Fixture(installed: [.claude, .codex])
+        defer { fixture.remove() }
+        try fixture.skill(".claude/skills/alpha")
+        try fixture.skill(".claude/skills/beta")
+        try fixture.skill(".codex/skills/clash")
+        try fixture.skill(".claude/skills/clash")
+        let snapshot = fixture.snapshot()
+        let entries = [
+            try #require(snapshot.entries.first { $0.entryPath == fixture.layout.path(".claude/skills/alpha") }),
+            try #require(snapshot.entries.first { $0.entryPath == fixture.layout.path(".claude/skills/beta") }),
+            try #require(snapshot.entries.first { $0.entryPath == fixture.layout.path(".codex/skills/clash") }),
+            try #require(snapshot.entries.first { $0.entryPath == fixture.layout.path(".claude/skills/clash") }),
+        ]
+
+        let plan = PushPlanner.batchPlan(for: entries, in: snapshot, layout: fixture.layout)
+        #expect(plan.eligibleCount == 2)
+        #expect(plan.linkCount == 2)
+        #expect(plan.conflictCount == 2)
+
+        let created = try Mutator.preflightAndLink(plan.allSteps)
+        #expect(created == 2)
+        #expect(Paths.canonical(fixture.layout.path(".agents/skills/alpha")) == fixture.layout.path(".claude/skills/alpha"))
+        #expect(Paths.canonical(fixture.layout.path(".agents/skills/beta")) == fixture.layout.path(".claude/skills/beta"))
+    }
+
+    @Test func batchDeleteDeduplicatesOverlappingFolderAndLinkAndSkipsLocked() async throws {
+        let fixture = try Fixture(installed: [.claude, .codex])
+        defer { fixture.remove() }
+        try fixture.skill(".agents/skills/alpha")
+        try fixture.link(".claude/skills/alpha", to: "../../.agents/skills/alpha")
+        try fixture.skill(".claude/skills/beta")
+        try fixture.skill(".codex/skills/.system/builtin")
+        let snapshot = fixture.snapshot()
+        let alphaFolder = try #require(snapshot.entries.first { $0.entryPath == fixture.layout.path(".agents/skills/alpha") })
+        let alphaLink = try #require(snapshot.entries.first { $0.entryPath == fixture.layout.path(".claude/skills/alpha") })
+        let betaFolder = try #require(snapshot.entries.first { $0.entryPath == fixture.layout.path(".claude/skills/beta") })
+        let builtIn = try #require(snapshot.entries.first { $0.folderName == "builtin" })
+
+        let plan = DeletePlanner.batchPlan(for: [alphaFolder, alphaLink, betaFolder, builtIn], in: snapshot, layout: fixture.layout)
+        #expect(plan.blocked.map(\.entry.id) == [builtIn.id])
+        let option = try #require(plan.options.first)
+        #expect(Set(option.items.map(\.path)) == [
+            fixture.layout.path(".agents/skills/alpha"),
+            fixture.layout.path(".claude/skills/alpha"),
+            fixture.layout.path(".claude/skills/beta"),
+        ])
+
+        let mutator = Mutator(layout: fixture.layout, runner: StubRunner(output: ""))
+        try await mutator.perform(option)
+        #expect(!FileManager.default.fileExists(atPath: fixture.layout.path(".agents/skills/alpha")))
+        #expect(!FileManager.default.fileExists(atPath: fixture.layout.path(".claude/skills/beta")))
+        #expect(FileManager.default.fileExists(atPath: fixture.layout.path(".codex/skills/.system/builtin/SKILL.md")))
+    }
 }

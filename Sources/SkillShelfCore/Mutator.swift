@@ -55,6 +55,30 @@ public actor Mutator {
         }
     }
 
+    public func perform(_ option: BatchDeleteOption) async throws {
+        var uniqueItems: [PathExpectation] = []
+        var seenPaths = Set<String>()
+        for item in option.items where seenPaths.insert(item.path).inserted {
+            uniqueItems.append(item)
+        }
+        for item in uniqueItems { try Self.verify(item) }
+        let ordered = uniqueItems.filter { $0.linkDestination != nil } + uniqueItems.filter { $0.linkDestination == nil }
+        for item in ordered {
+            try Self.verify(item)
+            try FileManager.default.trashItem(at: URL(fileURLWithPath: item.path), resultingItemURL: nil)
+        }
+        if !option.lockKeys.isEmpty {
+            try removeLockEntries(option.lockKeys)
+        }
+        for uninstall in option.uninstalls {
+            let result = try await runner.run(uninstall.tool, uninstall.arguments)
+            guard result.status == 0 else {
+                let message = [result.error, result.output].first { !$0.isEmpty } ?? "Exit status \(result.status)"
+                throw MutationError.commandFailed(message.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
+    }
+
     public func perform(_ steps: [PushStep]) throws -> Int {
         try Self.preflightAndLink(steps)
     }
@@ -246,12 +270,20 @@ public actor Mutator {
     }
 
     private func removeLockEntry(_ key: String) throws {
+        try removeLockEntries([key])
+    }
+
+    private func removeLockEntries(_ keys: [String]) throws {
         let url = URL(fileURLWithPath: layout.agentsLock)
         guard let original = try? Data(contentsOf: url),
               var object = try JSONSerialization.jsonObject(with: original) as? [String: Any],
-              var skills = object["skills"] as? [String: Any],
-              skills.removeValue(forKey: key) != nil
+              var skills = object["skills"] as? [String: Any]
         else { return }
+        var removed = false
+        for key in keys {
+            if skills.removeValue(forKey: key) != nil { removed = true }
+        }
+        guard removed else { return }
         object["skills"] = skills
         let updated = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         guard (try? Data(contentsOf: url)) == original else { throw MutationError.changed(layout.agentsLock) }

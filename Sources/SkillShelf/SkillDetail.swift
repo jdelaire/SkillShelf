@@ -49,6 +49,134 @@ struct SkillDetail: View {
     }
 }
 
+struct MultiSkillDetail: View {
+    @Environment(AppModel.self) private var model
+    let rows: [HarnessRow]
+
+    private var entries: [SkillEntry] {
+        var seen = Set<String>()
+        var result: [SkillEntry] = []
+        for row in rows where seen.insert(row.entry.id).inserted {
+            result.append(row.entry)
+        }
+        return result
+    }
+
+    private var hasOrganizable: Bool {
+        entries.contains { $0.root.kind == .user && $0.protection == .none && !$0.isBroken }
+    }
+
+    private var hasDeletable: Bool {
+        entries.contains(where: \.isDeletable)
+    }
+
+    private var lockedCount: Int {
+        entries.filter { !$0.isDeletable }.count
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(entries.count) skills selected")
+                            .font(.title2.weight(.semibold))
+                        if lockedCount > 0 {
+                            Text("\(lockedCount) locked · \(entries.count - lockedCount) editable")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Button("Clear selection") {
+                        model.selection.removeAll()
+                    }
+                    .buttonStyle(.borderless)
+                }
+
+                ChipFlowLayout(spacing: 8) {
+                    Button {
+                        model.requestPush(entries)
+                    } label: {
+                        Label("Push to all harnesses", systemImage: "square.and.arrow.up.on.square")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .fixedSize()
+                    .disabled(!model.canMutate)
+
+                    if hasOrganizable {
+                        Button {
+                            model.requestOrganize(entries: entries)
+                        } label: {
+                            Label("Organize", systemImage: "tray.and.arrow.down")
+                        }
+                        .fixedSize()
+                        .disabled(!model.canMutate)
+                    }
+
+                    Button(role: .destructive) {
+                        model.requestDelete(entries)
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                    .fixedSize()
+                    .disabled(!hasDeletable || !model.canMutate)
+
+                    Button {
+                        model.reveal(entries)
+                    } label: {
+                        Label("Reveal", systemImage: "folder")
+                    }
+                    .fixedSize()
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(rows) { row in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(row.entry.name).fontWeight(.medium)
+                                    if row.entry.lockReason != nil {
+                                        Image(systemName: "lock.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Text(model.layout.display(row.entry.resolvedPath ?? row.entry.entryPath))
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer()
+                            if model.sidebar == .shareable {
+                                let count = model.snapshot.sharedHarnesses(for: row.entry).filter { !$0.1 }.count
+                                SharedCoverageBadge(nativeCount: count)
+                            } else {
+                                KindBadge(row: row)
+                            }
+                            Button {
+                                model.selection.remove(row.id)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Remove from selection")
+                        }
+                        .padding(10)
+                        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
 struct PathRow: View {
     let label: String
     let value: String

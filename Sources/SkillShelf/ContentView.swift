@@ -57,6 +57,8 @@ struct ContentView: View {
                 } else {
                     ContentUnavailableView("No harness selected", systemImage: "square.grid.2x2")
                 }
+            } else if model.selectedRows.count > 1 {
+                MultiSkillDetail(rows: model.selectedRows)
             } else if let row = model.selectedRow {
                 SkillDetail(row: row)
             } else if case .harness(let harness) = model.sidebar, model.hasLoadedSnapshot {
@@ -84,7 +86,7 @@ struct ContentView: View {
                     SearchField(text: $model.search, prompt: "Search harnesses")
                         .frame(width: 220)
                 } else {
-                    SkillActions(entry: model.selectedRow?.entry)
+                    SkillActions(entries: model.selectedEntries)
                     Button {
                         model.requestOrganize()
                     } label: {
@@ -273,10 +275,29 @@ struct SkillTable: View {
         }
         .tableStyle(.inset(alternatesRowBackgrounds: false))
         .contextMenu(forSelectionType: String.self) { ids in
-            if let id = ids.first, let entry = model.snapshot.entry(id: id) {
-                SkillMenuItems(entry: entry)
+            let entries = resolvedEntries(for: ids)
+            if !entries.isEmpty {
+                SkillMenuItems(entries: entries)
             }
         }
+    }
+
+    private func resolvedEntries(for ids: Set<String>) -> [SkillEntry] {
+        guard !ids.isEmpty else { return [] }
+        let matchingRows = model.rows.filter { ids.contains($0.id) }
+        var seen = Set<String>()
+        var result: [SkillEntry] = []
+        for row in matchingRows where seen.insert(row.entry.id).inserted {
+            result.append(row.entry)
+        }
+        if result.isEmpty {
+            for id in ids {
+                if let entry = model.snapshot.entry(id: id), seen.insert(entry.id).inserted {
+                    result.append(entry)
+                }
+            }
+        }
+        return result
     }
 
     private var table: some View {
@@ -310,8 +331,9 @@ struct SkillTable: View {
         }
         .tableStyle(.inset(alternatesRowBackgrounds: false))
         .contextMenu(forSelectionType: String.self) { ids in
-            if let id = ids.first, let entry = model.snapshot.entry(id: id) {
-                SkillMenuItems(entry: entry)
+            let entries = resolvedEntries(for: ids)
+            if !entries.isEmpty {
+                SkillMenuItems(entries: entries)
             }
         }
     }
@@ -391,62 +413,117 @@ struct KindBadge: View {
 
 struct SkillActions: View {
     @Environment(AppModel.self) private var model
-    let entry: SkillEntry?
+    let entries: [SkillEntry]
+
+    private var hasDeletable: Bool {
+        entries.contains(where: \.isDeletable)
+    }
+
+    private var hasOrganizable: Bool {
+        entries.contains { $0.root.kind == .user && $0.protection == .none && !$0.isBroken }
+    }
+
+    private var openableEntries: [SkillEntry] {
+        entries.filter { !$0.isBroken }
+    }
+
+    private var singleLockReason: String? {
+        entries.count == 1 ? entries.first?.lockReason : nil
+    }
 
     var body: some View {
         Button {
-            if let entry { model.requestPush(entry) }
+            model.requestPush(entries)
         } label: {
-            Label("Push to all harnesses", systemImage: "square.and.arrow.up.on.square")
+            Label(
+                entries.count > 1 ? "Push \(entries.count) skills to all harnesses" : "Push to all harnesses",
+                systemImage: "square.and.arrow.up.on.square"
+            )
         }
-        .help(model.hasCompletedFullScan ? "Push to all harnesses" : AppModel.waitingForScanHelp)
-        .disabled(entry == nil || !model.canMutate)
+        .help(model.hasCompletedFullScan ? (entries.count > 1 ? "Push \(entries.count) skills to all harnesses" : "Push to all harnesses") : AppModel.waitingForScanHelp)
+        .disabled(entries.isEmpty || !model.canMutate)
         Button {
-            if let entry { model.requestDelete(entry) }
+            model.requestDelete(entries)
         } label: {
-            Label("Delete", systemImage: "trash")
+            Label(entries.count > 1 ? "Delete \(entries.count) skills" : "Delete", systemImage: "trash")
         }
-        .help(model.hasCompletedFullScan ? entry?.lockReason ?? "Delete (⌘⌫)" : AppModel.waitingForScanHelp)
+        .help(model.hasCompletedFullScan ? singleLockReason ?? (entries.count > 1 ? "Delete \(entries.count) skills (⌘⌫)" : "Delete (⌘⌫)") : AppModel.waitingForScanHelp)
         .keyboardShortcut(.delete, modifiers: .command)
-        .disabled(entry == nil || entry?.isDeletable == false || !model.canMutate)
+        .disabled(entries.isEmpty || !hasDeletable || !model.canMutate)
         Menu {
-            if let entry {
-                if entry.root.kind == .user && entry.protection == .none && !entry.isBroken {
-                    Button("Move to ~/.agents/skills…") { model.requestOrganize(entry: entry) }
-                        .disabled(!model.canMutate)
+            if !entries.isEmpty {
+                if hasOrganizable {
+                    Button(entries.count > 1 ? "Move \(entries.count) skills to ~/.agents/skills…" : "Move to ~/.agents/skills…") {
+                        model.requestOrganize(entries: entries)
+                    }
+                    .disabled(!model.canMutate)
                     Divider()
                 }
-                Button("Reveal in Finder") { model.reveal(entry) }
-                Button("Open SKILL.md") { model.openSkillFile(entry) }
-                    .disabled(entry.isBroken)
+                Button(entries.count > 1 ? "Reveal \(entries.count) in Finder" : "Reveal in Finder") {
+                    model.reveal(entries)
+                }
+                if openableEntries.count <= 10 {
+                    Button(openableEntries.count > 1 ? "Open \(openableEntries.count) SKILL.md Files" : "Open SKILL.md") {
+                        model.openSkillFiles(openableEntries)
+                    }
+                    .disabled(openableEntries.isEmpty)
+                }
             }
         } label: {
             Label("More", systemImage: "ellipsis.circle")
         }
         .help("More")
-        .disabled(entry == nil)
+        .disabled(entries.isEmpty)
     }
 }
 
 struct SkillMenuItems: View {
     @Environment(AppModel.self) private var model
-    let entry: SkillEntry
+    let entries: [SkillEntry]
+
+    private var countLabel: String {
+        entries.count > 1 ? "\(entries.count) Skills" : ""
+    }
+
+    private var hasOrganizable: Bool {
+        entries.contains { $0.root.kind == .user && $0.protection == .none && !$0.isBroken }
+    }
+
+    private var hasDeletable: Bool {
+        entries.contains(where: \.isDeletable)
+    }
+
+    private var openableEntries: [SkillEntry] {
+        entries.filter { !$0.isBroken }
+    }
 
     var body: some View {
-        Button("Push to All Harnesses") { model.requestPush(entry) }
+        Button(entries.count > 1 ? "Push \(countLabel) to All Harnesses" : "Push to All Harnesses") {
+            model.requestPush(entries)
+        }
+        .help(model.hasCompletedFullScan ? "" : AppModel.waitingForScanHelp)
+        .disabled(!model.canMutate)
+        if hasOrganizable {
+            Button(entries.count > 1 ? "Move \(countLabel) to ~/.agents/skills…" : "Move to ~/.agents/skills…") {
+                model.requestOrganize(entries: entries)
+            }
             .help(model.hasCompletedFullScan ? "" : AppModel.waitingForScanHelp)
             .disabled(!model.canMutate)
-        if entry.root.kind == .user && entry.protection == .none && !entry.isBroken {
-            Button("Move to ~/.agents/skills…") { model.requestOrganize(entry: entry) }
-                .help(model.hasCompletedFullScan ? "" : AppModel.waitingForScanHelp)
-                .disabled(!model.canMutate)
         }
-        Button("Delete…", role: .destructive) { model.requestDelete(entry) }
-            .help(model.hasCompletedFullScan ? entry.lockReason ?? "" : AppModel.waitingForScanHelp)
-            .disabled(!entry.isDeletable || !model.canMutate)
+        Button(entries.count > 1 ? "Delete \(countLabel)…" : "Delete…", role: .destructive) {
+            model.requestDelete(entries)
+        }
+        .help(model.hasCompletedFullScan ? (entries.count == 1 ? entries.first?.lockReason ?? "" : "") : AppModel.waitingForScanHelp)
+        .disabled(!hasDeletable || !model.canMutate)
         Divider()
-        Button("Reveal in Finder") { model.reveal(entry) }
-        Button("Open SKILL.md") { model.openSkillFile(entry) }
-            .disabled(entry.isBroken)
+        Button(entries.count > 1 ? "Reveal \(entries.count) in Finder" : "Reveal in Finder") {
+            model.reveal(entries)
+        }
+        if openableEntries.count <= 10 {
+            Button(openableEntries.count > 1 ? "Open \(openableEntries.count) SKILL.md Files" : "Open SKILL.md") {
+                model.openSkillFiles(openableEntries)
+            }
+            .disabled(openableEntries.isEmpty)
+        }
     }
 }
