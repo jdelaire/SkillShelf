@@ -171,8 +171,23 @@ struct LoadingStateView: View {
     }
 }
 
+private struct SkillTableItem: Identifiable {
+    let row: HarnessRow
+    let nameSort: String
+    let locationDisplay: String
+    let locationSort: String
+    let kindSort: String
+    let sourceDisplay: String
+    let sourceSort: String
+    let harnessCount: Int
+
+    var id: String { row.id }
+}
+
 struct SkillTable: View {
     @Environment(AppModel.self) private var model
+    @State private var locationSortOrder = [KeyPathComparator(\SkillTableItem.nameSort)]
+    @State private var shareableSortOrder = [KeyPathComparator(\SkillTableItem.nameSort)]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -197,27 +212,46 @@ struct SkillTable: View {
         }
     }
 
+    private func sortedItems(using order: [KeyPathComparator<SkillTableItem>], includeCoverage: Bool) -> [SkillTableItem] {
+        let items = model.rows.map { row in
+            let location = model.layout.display(row.entry.root.path)
+            let sourceDir = row.entry.resolvedPath.map { ($0 as NSString).deletingLastPathComponent } ?? row.entry.root.path
+            let source = model.layout.display(sourceDir)
+            let coverage = includeCoverage ? model.snapshot.sharedHarnesses(for: row.entry).filter { !$0.1 }.count : 0
+            return SkillTableItem(
+                row: row,
+                nameSort: row.entry.name.localizedLowercase,
+                locationDisplay: location,
+                locationSort: location.localizedLowercase,
+                kindSort: KindBadge.label(for: row).localizedLowercase,
+                sourceDisplay: source,
+                sourceSort: source.localizedLowercase,
+                harnessCount: coverage
+            )
+        }
+        return items.sorted(using: order + [KeyPathComparator(\SkillTableItem.nameSort)])
+    }
+
     private var shareableTable: some View {
         @Bindable var model = model
-        return Table(model.rows, selection: $model.selection) {
-            TableColumn("Name") { row in
+        return Table(sortedItems(using: shareableSortOrder, includeCoverage: true), selection: $model.selection, sortOrder: $shareableSortOrder) {
+            TableColumn("Name", value: \.nameSort) { item in
                 HStack(spacing: 6) {
-                    Text(row.entry.name)
-                    if row.duplicate {
+                    Text(item.row.entry.name)
+                    if item.row.duplicate {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
                             .help("Another shareable skill uses the same folder name.")
                     }
                 }
             }
-            TableColumn("Source") { row in
-                let directory = row.entry.resolvedPath.map { ($0 as NSString).deletingLastPathComponent } ?? row.entry.root.path
-                Text(model.layout.display(directory))
+            TableColumn("Source", value: \.sourceSort) { item in
+                Text(item.sourceDisplay)
                     .foregroundStyle(.secondary)
-                    .help(row.entry.resolvedPath ?? row.entry.entryPath)
+                    .help(item.row.entry.resolvedPath ?? item.row.entry.entryPath)
             }
-            TableColumn("Harnesses") { row in
-                SharedCoverageBadge(entry: row.entry)
+            TableColumn("Harnesses", value: \.harnessCount) { item in
+                SharedCoverageBadge(nativeCount: item.harnessCount)
             }
             .width(min: 90, ideal: 110)
         }
@@ -231,30 +265,30 @@ struct SkillTable: View {
 
     private var table: some View {
         @Bindable var model = model
-        return Table(model.rows, selection: $model.selection) {
-            TableColumn("Name") { row in
+        return Table(sortedItems(using: locationSortOrder, includeCoverage: false), selection: $model.selection, sortOrder: $locationSortOrder) {
+            TableColumn("Name", value: \.nameSort) { item in
                 HStack(spacing: 6) {
-                    Text(row.entry.name)
-                    if let reason = row.entry.lockReason {
+                    Text(item.row.entry.name)
+                    if let reason = item.row.entry.lockReason {
                         Image(systemName: "lock.fill")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .help(reason)
                     }
-                    if row.duplicate {
+                    if item.row.duplicate {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
                             .help("Another skill with this folder name is visible to this harness.")
                     }
                 }
             }
-            TableColumn("Location") { row in
-                Text(model.layout.display(row.entry.root.path))
+            TableColumn("Location", value: \.locationSort) { item in
+                Text(item.locationDisplay)
                     .foregroundStyle(.secondary)
-                    .help(row.entry.entryPath)
+                    .help(item.row.entry.entryPath)
             }
-            TableColumn("Kind") { row in
-                KindBadge(row: row)
+            TableColumn("Kind", value: \.kindSort) { item in
+                KindBadge(row: item.row)
             }
             .width(min: 90, ideal: 110)
         }
@@ -275,7 +309,7 @@ struct SkillTable: View {
 
 struct SharedCoverageBadge: View {
     @Environment(AppModel.self) private var model
-    let entry: SkillEntry
+    let nativeCount: Int
 
     var body: some View {
         Text(label)
@@ -288,10 +322,6 @@ struct SharedCoverageBadge: View {
 
     private var total: Int {
         model.snapshot.harnesses.count
-    }
-
-    private var nativeCount: Int {
-        model.snapshot.sharedHarnesses(for: entry).filter { !$0.1 }.count
     }
 
     private var label: String {
@@ -311,7 +341,7 @@ struct KindBadge: View {
     let row: HarnessRow
 
     var body: some View {
-        Text(label)
+        Text(Self.label(for: row))
             .font(.caption.weight(.medium))
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
@@ -319,7 +349,7 @@ struct KindBadge: View {
             .foregroundStyle(color)
     }
 
-    private var label: String {
+    static func label(for row: HarnessRow) -> String {
         let entry = row.entry
         if entry.isBroken { return "Broken link" }
         if row.thirdParty { return "Third-party" }
