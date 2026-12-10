@@ -5,6 +5,7 @@ import SkillShelfCore
 enum SidebarItem: Hashable {
     case all
     case shareable
+    case installations
     case harness(HarnessID)
     case prompts(HarnessID)
 }
@@ -42,6 +43,7 @@ final class AppModel {
         didSet { if sidebar != oldValue { selection = nil } }
     }
     var selection: String?
+    var installationSelection: HarnessID?
     var search = ""
     var isScanning = false
     var isWorking = false
@@ -80,7 +82,7 @@ final class AppModel {
         switch sidebar {
         case .harness(let harness): base = snapshot.rows(for: harness)
         case .shareable: base = snapshot.shareableRows()
-        case .prompts: base = []
+        case .installations, .prompts: base = []
         case .all, nil: base = snapshot.allRows()
         }
         let query = search.trimmingCharacters(in: .whitespaces)
@@ -95,6 +97,28 @@ final class AppModel {
     var selectedRow: HarnessRow? {
         guard let selection else { return nil }
         return rows.first { $0.id == selection }
+    }
+
+    var installedHarnessCount: Int {
+        HarnessID.allCases.filter { installation(for: $0).installed }.count
+    }
+
+    func installation(for harness: HarnessID) -> HarnessInstallation {
+        let base = snapshot.installations[harness] ?? HarnessInstallation(
+            harness: harness, installed: false, cliPath: nil, cliResolvedPath: nil, appPath: nil, detectionLocations: []
+        )
+        if base.appPath != nil { return base }
+        guard layout.applications == "/Applications",
+              let url = harness.appBundleIDs.lazy.compactMap({ NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }).first
+        else { return base }
+        return HarnessInstallation(
+            harness: harness,
+            installed: true,
+            cliPath: base.cliPath,
+            cliResolvedPath: base.cliResolvedPath,
+            appPath: url.path,
+            detectionLocations: base.detectionLocations
+        )
     }
 
     func count(for harness: HarnessID) -> Int? {
@@ -157,7 +181,7 @@ final class AppModel {
                 stillVisible = snapshot.rows(for: harness).contains { $0.id == selection }
             case .shareable:
                 stillVisible = snapshot.shareableRows().contains { $0.id == selection }
-            case .prompts:
+            case .installations, .prompts:
                 stillVisible = false
             case .all, nil:
                 stillVisible = snapshot.entry(id: selection) != nil
@@ -292,7 +316,16 @@ final class AppModel {
     }
 
     func reveal(_ entry: SkillEntry) {
-        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: entry.entryPath)])
+        revealPath(entry.entryPath)
+    }
+
+    func revealPath(_ path: String) {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    func copyPath(_ path: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(path, forType: .string)
     }
 
     func openSkillFile(_ entry: SkillEntry) {

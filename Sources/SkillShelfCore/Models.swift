@@ -28,6 +28,79 @@ public enum HarnessID: String, CaseIterable, Sendable, Identifiable, Hashable {
         case .muse: "Muse Code"
         }
     }
+
+    public var cliNames: [String] {
+        switch self {
+        case .claude: ["claude"]
+        case .codex: ["codex"]
+        case .cursor: ["cursor", "cursor-agent", "agent"]
+        case .opencode: ["opencode"]
+        case .grok: ["grok"]
+        case .antigravity: ["agy", "antigravity"]
+        case .muse: ["muse"]
+        }
+    }
+
+    public var appBundleIDs: [String] {
+        switch self {
+        case .claude: ["com.anthropic.claudefordesktop"]
+        case .codex: ["com.openai.codex", "com.openai.chat"]
+        case .cursor: ["com.todesktop.230313mzl4w4u92"]
+        case .opencode: ["ai.opencode.desktop", "sh.opencode.desktop"]
+        case .grok, .muse: []
+        case .antigravity: ["com.google.antigravity"]
+        }
+    }
+
+    public var appNames: [String] {
+        switch self {
+        case .claude: ["Claude.app"]
+        case .codex: ["Codex.app", "ChatGPT.app"]
+        case .cursor: ["Cursor.app"]
+        case .opencode: ["OpenCode.app"]
+        case .grok, .muse: []
+        case .antigravity: ["Antigravity.app"]
+        }
+    }
+}
+
+public struct HarnessInstallation: Sendable, Hashable, Identifiable {
+    public struct Location: Sendable, Hashable, Identifiable {
+        public let path: String
+        public let exists: Bool
+
+        public var id: String { path }
+
+        public init(path: String, exists: Bool) {
+            self.path = path
+            self.exists = exists
+        }
+    }
+
+    public let harness: HarnessID
+    public let installed: Bool
+    public let cliPath: String?
+    public let cliResolvedPath: String?
+    public let appPath: String?
+    public let detectionLocations: [Location]
+
+    public var id: HarnessID { harness }
+
+    public init(
+        harness: HarnessID,
+        installed: Bool,
+        cliPath: String?,
+        cliResolvedPath: String?,
+        appPath: String?,
+        detectionLocations: [Location]
+    ) {
+        self.harness = harness
+        self.installed = installed
+        self.cliPath = cliPath
+        self.cliResolvedPath = cliResolvedPath
+        self.appPath = appPath
+        self.detectionLocations = detectionLocations
+    }
 }
 
 public enum RootKind: Sendable, Hashable {
@@ -130,6 +203,7 @@ public struct Snapshot: Sendable {
     public let visible: [HarnessID: Set<String>]
     public let pendingVisibility: Set<HarnessID>
     public let prompts: [HarnessID: [PromptPart]]
+    public let installations: [HarnessID: HarnessInstallation]
     public let isPartial: Bool
 
     public init(
@@ -140,6 +214,7 @@ public struct Snapshot: Sendable {
         visible: [HarnessID: Set<String>] = [:],
         pendingVisibility: Set<HarnessID> = [],
         prompts: [HarnessID: [PromptPart]] = [:],
+        installations: [HarnessID: HarnessInstallation] = [:],
         isPartial: Bool = false
     ) {
         self.generation = generation
@@ -149,6 +224,7 @@ public struct Snapshot: Sendable {
         self.visible = visible
         self.pendingVisibility = pendingVisibility
         self.prompts = prompts
+        self.installations = installations
         self.isPartial = isPartial
     }
 

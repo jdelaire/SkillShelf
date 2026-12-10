@@ -169,6 +169,42 @@ import Testing
         #expect(clashes.count == 2)
         #expect(clashes.allSatisfy { $0.duplicate })
     }
+
+    @Test func scanPopulatesInstallationsForInstalledAndUninstalledHarnesses() async throws {
+        let fixture = try Fixture(installed: [.claude])
+        defer { fixture.remove() }
+        try fixture.write(".local/share/claude/versions/2.0/claude", "#!/bin/sh\n")
+        try fixture.link(".local/bin/claude", to: "../share/claude/versions/2.0/claude")
+        try FileManager.default.createDirectory(atPath: fixture.layout.path("Applications/Claude.app"), withIntermediateDirectories: true)
+        let runner = ExecutableStubRunner(executables: ["claude": fixture.layout.path(".local/bin/claude")])
+
+        let snapshot = await SkillScanner.scan(layout: fixture.layout, runner: runner, generation: 1)
+
+        let claude = try #require(snapshot.installations[.claude])
+        #expect(claude.installed)
+        #expect(claude.cliPath == fixture.layout.path(".local/bin/claude"))
+        #expect(claude.cliResolvedPath == fixture.layout.path(".local/share/claude/versions/2.0/claude"))
+        #expect(claude.appPath == fixture.layout.path("Applications/Claude.app"))
+        #expect(claude.detectionLocations.first?.exists == true)
+
+        let grok = try #require(snapshot.installations[.grok])
+        #expect(!grok.installed)
+        #expect(grok.cliPath == nil)
+        #expect(grok.appPath == nil)
+        #expect(grok.detectionLocations.allSatisfy { !$0.exists })
+    }
+}
+
+private struct ExecutableStubRunner: CommandRunning {
+    let executables: [String: String]
+
+    func run(_ tool: String, _ arguments: [String]) async throws -> CommandResult {
+        CommandResult(status: 0, output: "{}", error: "")
+    }
+
+    func resolveExecutable(_ tool: String) async -> String? {
+        executables[tool]
+    }
 }
 
 @Suite struct DetectionTests {

@@ -23,11 +23,16 @@ public enum CommandError: Error, LocalizedError {
 public protocol CommandRunning: Sendable {
     func run(_ tool: String, _ arguments: [String]) async throws -> CommandResult
     func run(_ tool: String, _ arguments: [String], timeout: Duration) async throws -> CommandResult
+    func resolveExecutable(_ tool: String) async -> String?
 }
 
 public extension CommandRunning {
     func run(_ tool: String, _ arguments: [String], timeout: Duration) async throws -> CommandResult {
         try await run(tool, arguments)
+    }
+
+    func resolveExecutable(_ tool: String) async -> String? {
+        nil
     }
 }
 
@@ -52,6 +57,10 @@ public actor LoginShellRunner: CommandRunning {
         let result = try await Self.launch(executable, arguments, environment, home, timeout)
         if result.timedOut { throw CommandError.timedOut(tool, timeout) }
         return CommandResult(status: result.status, output: result.output, error: result.error)
+    }
+
+    public func resolveExecutable(_ tool: String) async -> String? {
+        await resolve(tool)
     }
 
     public func resolve(_ tool: String) async -> String? {

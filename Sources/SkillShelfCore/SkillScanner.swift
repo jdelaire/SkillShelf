@@ -10,6 +10,7 @@ public enum SkillScanner {
         public var notes: [String]
         public var visible: [HarnessID: Set<String>] = [:]
         public var pendingVisibility: Set<HarnessID> = []
+        public var cliPaths: [HarnessID: String] = [:]
         public var isPartial = false
 
         public init(
@@ -73,13 +74,55 @@ public enum SkillScanner {
         var inputs = localInputs(layout: layout)
         async let codexTask = scanCodexPlugins(layout: layout, runner: runner)
         async let museTask = scanMuseVisibility(layout: layout, runner: runner)
+        async let cliTask = resolveCLIPaths(runner: runner)
         let codex = await codexTask
         let muse = await museTask
+        inputs.cliPaths = await cliTask
         inputs.codexPluginRoots = codex.roots
         if let note = codex.note { inputs.notes.append(note) }
         if let visible = muse.visible { inputs.visible[.muse] = visible }
         if let note = muse.note { inputs.notes.append(note) }
         return snapshot(layout: layout, inputs: inputs, generation: generation)
+    }
+
+    private static func resolveCLIPaths(runner: any CommandRunning) async -> [HarnessID: String] {
+        var resolved: [HarnessID: String] = [:]
+        for harness in HarnessID.allCases {
+            for tool in harness.cliNames {
+                if let path = await runner.resolveExecutable(tool) {
+                    resolved[harness] = path
+                    break
+                }
+            }
+        }
+        return resolved
+    }
+
+    private static func buildInstallations(layout: Layout, cliPaths: [HarnessID: String]) -> [HarnessID: HarnessInstallation] {
+        let files = FileManager.default
+        var result: [HarnessID: HarnessInstallation] = [:]
+        for harness in HarnessID.allCases {
+            let locations = harness.detectionPaths.map { marker in
+                let full = marker.hasPrefix("/") ? marker : layout.path(marker)
+                return HarnessInstallation.Location(path: full, exists: files.fileExists(atPath: full))
+            }
+            let appCandidates = harness.appNames.flatMap { name in
+                [layout.applications + "/" + name, layout.path("Applications/" + name)]
+            }
+            let appPath = appCandidates.first { files.fileExists(atPath: $0) }
+            let cliPath = cliPaths[harness]
+            let cliResolved = cliPath.flatMap { Paths.canonical($0) }
+            let installed = locations.contains(where: \.exists) || cliPath != nil || appPath != nil
+            result[harness] = HarnessInstallation(
+                harness: harness,
+                installed: installed,
+                cliPath: cliPath,
+                cliResolvedPath: cliResolved,
+                appPath: appPath,
+                detectionLocations: locations
+            )
+        }
+        return result
     }
 
     private static func localInputs(layout: Layout) -> Inputs {
@@ -190,10 +233,11 @@ public enum SkillScanner {
         for harness in HarnessID.allCases where layout.isInstalledForPrompts(harness, environment: environment) {
             prompts[harness] = InstructionReader.parts(layout: layout, harness: harness, environment: environment, files: files)
         }
+        let installations = buildInstallations(layout: layout, cliPaths: inputs.cliPaths)
         return Snapshot(
             generation: generation, entries: entries, harnessRoots: harnessRoots, notes: inputs.notes,
             visible: inputs.visible, pendingVisibility: inputs.pendingVisibility, prompts: prompts,
-            isPartial: inputs.isPartial
+            installations: installations, isPartial: inputs.isPartial
         )
     }
 

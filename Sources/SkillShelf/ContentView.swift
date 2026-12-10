@@ -14,6 +14,9 @@ struct ContentView: View {
                 Label("Shareable", systemImage: "square.and.arrow.up.on.square")
                     .badge(model.hasLoadedSnapshot ? model.snapshot.shareableRows().count : 0)
                     .tag(SidebarItem.shareable)
+                Label("Installations", systemImage: "square.grid.2x2")
+                    .badge(model.hasLoadedSnapshot ? model.installedHarnessCount : 0)
+                    .tag(SidebarItem.installations)
                 Section("Harnesses") {
                     if model.hasLoadedSnapshot {
                         ForEach(model.snapshot.harnesses) { harness in
@@ -34,6 +37,8 @@ struct ContentView: View {
             Group {
                 if case .prompts(let harness) = model.sidebar {
                     PromptPartList(harness: harness)
+                } else if model.sidebar == .installations {
+                    HarnessInstallationsTable()
                 } else {
                     SkillTable()
                 }
@@ -46,8 +51,16 @@ struct ContentView: View {
                 } else {
                     ContentUnavailableView("No prompt selected", systemImage: "text.alignleft")
                 }
+            } else if model.sidebar == .installations {
+                if let harness = model.installationSelection {
+                    HarnessInstallationDetail(harness: harness)
+                } else {
+                    ContentUnavailableView("No harness selected", systemImage: "square.grid.2x2")
+                }
             } else if let row = model.selectedRow {
                 SkillDetail(row: row)
+            } else if case .harness(let harness) = model.sidebar, model.hasLoadedSnapshot {
+                HarnessInstallationDetail(harness: harness)
             } else {
                 ContentUnavailableView("No skill selected", systemImage: "sparkles")
             }
@@ -66,6 +79,9 @@ struct ContentView: View {
                 .disabled(model.isScanning)
                 if case .prompts = model.sidebar {
                     SearchField(text: $model.search, prompt: "Search prompts")
+                        .frame(width: 220)
+                } else if model.sidebar == .installations {
+                    SearchField(text: $model.search, prompt: "Search harnesses")
                         .frame(width: 220)
                 } else {
                     SkillActions(entry: model.selectedRow?.entry)

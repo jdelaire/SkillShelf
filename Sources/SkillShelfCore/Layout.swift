@@ -2,9 +2,18 @@ import Foundation
 
 public struct Layout: Sendable {
     public let home: String
+    public let applications: String
 
-    public init(home: String = NSHomeDirectory()) {
-        self.home = Paths.canonical(home) ?? home
+    public init(home: String = NSHomeDirectory(), applications: String? = nil) {
+        let canonicalHome = Paths.canonical(home) ?? home
+        self.home = canonicalHome
+        if let applications {
+            self.applications = applications
+        } else if canonicalHome == (Paths.canonical(NSHomeDirectory()) ?? NSHomeDirectory()) {
+            self.applications = "/Applications"
+        } else {
+            self.applications = canonicalHome + "/Applications"
+        }
     }
 
     public func path(_ relative: String) -> String {
