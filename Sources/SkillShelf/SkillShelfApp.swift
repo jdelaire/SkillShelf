@@ -5,6 +5,7 @@ import SwiftUI
 struct SkillShelfApp: App {
     @State private var model = AppModel()
     @StateObject private var updater = Updater()
+    @NSApplicationDelegateAdaptor(AppLifecycleDelegate.self) private var appDelegate
 
     init() {
         NSApplication.shared.setActivationPolicy(.regular)
@@ -15,9 +16,9 @@ struct SkillShelfApp: App {
             ContentView()
                 .environment(model)
                 .frame(minWidth: 1000, minHeight: 560)
-                .task { await model.refresh() }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    Task { await model.refresh() }
+                .task {
+                    appDelegate.bind(model)
+                    await model.startIfNeeded()
                 }
         }
         .commands {
@@ -29,5 +30,23 @@ struct SkillShelfApp: App {
                     .keyboardShortcut("r", modifiers: .command)
             }
         }
+    }
+}
+
+@MainActor
+final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
+    private weak var model: AppModel?
+
+    func bind(_ model: AppModel) {
+        self.model = model
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        model?.handleDidResignActive()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard let model else { return }
+        Task { await model.handleDidBecomeActive() }
     }
 }

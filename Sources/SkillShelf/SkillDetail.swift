@@ -37,7 +37,7 @@ struct SkillDetail: View {
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Seen by").font(.headline)
-                    FlowChips(items: model.snapshot.seenBy(entry))
+                    FlowChips(items: model.sidebar == .shareable ? model.snapshot.sharedHarnesses(for: entry) : model.snapshot.seenBy(entry))
                 }
                 if let folder = entry.resolvedPath {
                     SkillFileView(folder: folder)

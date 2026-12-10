@@ -253,6 +253,114 @@ struct AppModelPromptTests {
         #expect(prompts.part(id: base.id) == base)
         #expect(prompts.contentGeneration == 3)
     }
+
+    @Test func coldLaunchPublishesLocalSnapshotBeforeParallelCLIsFinishAndGatesMutations() async throws {
+        let f = try Fixture(installed: [.claude, .codex, .muse]); defer { f.remove() }
+        try f.skill(".claude/skills/alpha")
+        try f.skill(".local/share/muse/skills/bundled/muse-core/skills/hidden-muse")
+        try f.write(".codex/AGENTS.md", "Instructions")
+        try f.write(".codex/plugins/cache/remote/kit/1.0/.codex-plugin/plugin.json", "{}")
+        try f.skill(".codex/plugins/cache/remote/kit/1.0/skills/plugin-skill")
+        let codexJSON = """
+        {"installed":[{"pluginId":"kit@remote","name":"kit","marketplaceName":"remote","version":"1.0","installed":true,"enabled":true}]}
+        """
+        let museJSON = #"{"skills":[{"path":"$HOME/.claude/skills/alpha/SKILL.md"}]}"#
+        let runner = ParallelGateRunner(responses: ["codex": codexJSON, "muse": museJSON])
+        let model = AppModel(layout: f.layout, runner: runner)
+
+        #expect(!model.hasLoadedSnapshot)
+        #expect(!model.canMutate)
+
+        let launch = Task { await model.startIfNeeded() }
+        var started = runner.started.makeAsyncIterator()
+        let first = try #require(await started.next())
+        let second = try #require(await started.next())
+        #expect(Set([first, second]) == ["codex", "muse"])
+
+        #expect(model.hasLoadedSnapshot)
+        #expect(!model.hasCompletedFullScan)
+        #expect(!model.canMutate)
+        #expect(model.snapshot.generation == 1)
+        #expect(model.prompts.contentGeneration == 1)
+        #expect(model.snapshot.entries.contains { $0.folderName == "alpha" })
+        #expect(!model.snapshot.entries.contains { $0.folderName == "plugin-skill" })
+        #expect(model.count(for: .muse) == nil)
+        #expect(model.snapshot.rows(for: .muse).isEmpty)
+
+        let alpha = try #require(model.snapshot.entries.first { $0.folderName == "alpha" })
+        model.requestDelete(alpha)
+        model.requestPush(alpha)
+        #expect(model.deleteRequest == nil)
+        #expect(model.pushRequest == nil)
+
+        await runner.releaseAll()
+        await launch.value
+
+        #expect(model.hasCompletedFullScan)
+        #expect(model.canMutate)
+        #expect(model.snapshot.generation == 1)
+        #expect(model.prompts.contentGeneration == 1)
+        #expect(model.snapshot.entries.contains { $0.folderName == "plugin-skill" })
+        #expect(model.count(for: .muse) == 1)
+        #expect(model.snapshot.rows(for: .muse).map(\.entry.folderName) == ["alpha"])
+    }
+
+    @Test func startupAndActivationSkipInitialRedundantScan() async throws {
+        let f = try Fixture(installed: [.codex]); defer { f.remove() }
+        try f.skill(".codex/skills/alpha")
+        let runner = CountingRunner(output: "{}")
+        let model = AppModel(layout: f.layout, runner: runner)
+
+        await model.startIfNeeded()
+        await model.startIfNeeded()
+        await model.handleDidBecomeActive()
+        #expect(await runner.calls == 1)
+
+        model.handleDidResignActive()
+        await model.handleDidBecomeActive()
+        #expect(await runner.calls == 2)
+    }
+}
+
+private actor ParallelGateRunner: CommandRunning {
+    nonisolated let started: AsyncStream<String>
+    private let continuation: AsyncStream<String>.Continuation
+    private let responses: [String: String]
+    private var waiters: [String: CheckedContinuation<CommandResult, Never>] = [:]
+
+    init(responses: [String: String]) {
+        self.responses = responses
+        (started, continuation) = AsyncStream.makeStream()
+    }
+
+    func run(_ tool: String, _ arguments: [String]) async throws -> CommandResult {
+        await withCheckedContinuation {
+            waiters[tool] = $0
+            continuation.yield(tool)
+        }
+    }
+
+    func releaseAll() {
+        for (tool, waiter) in waiters {
+            waiter.resume(returning: CommandResult(status: 0, output: responses[tool] ?? "{}", error: ""))
+        }
+        waiters.removeAll()
+        continuation.finish()
+    }
+}
+
+private actor CountingRunner: CommandRunning {
+    let output: String
+    private(set) var calls = 0
+
+    init(output: String) {
+        self.output = output
+    }
+
+    func run(_ tool: String, _ arguments: [String]) async throws -> CommandResult {
+        calls += 1
+        return CommandResult(status: 0, output: output, error: "")
+    }
 }
 
 private actor VersionRunner: CommandRunning {

@@ -141,6 +141,34 @@ import Testing
 
         #expect(!snapshot.rows(for: .grok).contains { $0.entry.folderName == "delta" })
     }
+
+    @Test func shareableRowsDeduplicateLinksExcludeProtectedAndAggregateHarnesses() throws {
+        let fixture = try Fixture(installed: [.claude, .codex, .cursor])
+        defer { fixture.remove() }
+        try fixture.skill(".codex/skills/alpha")
+        try fixture.link(".claude/skills/alpha", to: "../../.codex/skills/alpha")
+        try fixture.link(".cursor/skills/alpha", to: "../../.codex/skills/alpha")
+        try fixture.skill(".claude/skills/clash")
+        try fixture.skill(".codex/skills/clash")
+        try fixture.skill(".cursor/skills-cursor/builtin-skill")
+        try fixture.link(".claude/skills/builtin-link", to: "../../.cursor/skills-cursor/builtin-skill")
+        try fixture.skill(".claude/skills/synced/org/managed-skill")
+        try fixture.link(".claude/skills/broken", to: "../../nowhere/broken")
+
+        let snapshot = fixture.snapshot()
+        let shareable = snapshot.shareableRows()
+
+        #expect(shareable.map(\.entry.folderName) == ["alpha", "clash", "clash"])
+        let alpha = try #require(shareable.first { $0.entry.folderName == "alpha" })
+        #expect(!alpha.duplicate)
+        #expect(alpha.entry.entryPath == fixture.layout.path(".codex/skills/alpha"))
+        let harnesses = snapshot.sharedHarnesses(for: alpha.entry)
+        #expect(harnesses.map(\.0) == [.claude, .codex, .cursor])
+        #expect(harnesses.allSatisfy { !$0.1 })
+        let clashes = shareable.filter { $0.entry.folderName == "clash" }
+        #expect(clashes.count == 2)
+        #expect(clashes.allSatisfy { $0.duplicate })
+    }
 }
 
 @Suite struct DetectionTests {

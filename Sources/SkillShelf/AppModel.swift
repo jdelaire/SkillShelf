@@ -4,6 +4,7 @@ import SkillShelfCore
 
 enum SidebarItem: Hashable {
     case all
+    case shareable
     case harness(HarnessID)
     case prompts(HarnessID)
 }
@@ -42,6 +43,8 @@ final class AppModel {
     var errorMessage: String?
     private var generation = 0
     private var rescanRequested = false
+    private var hasStarted = false
+    private var didResignActive = false
 
     init(layout: Layout = Layout(), runner: (any CommandRunning)? = nil, prompts: PromptState? = nil) {
         self.layout = layout
@@ -51,10 +54,23 @@ final class AppModel {
         self.prompts = prompts ?? PromptState(layout: layout, runner: runner)
     }
 
+    var hasLoadedSnapshot: Bool {
+        snapshot.generation > 0
+    }
+
+    var hasCompletedFullScan: Bool {
+        snapshot.generation > 0 && !snapshot.isPartial
+    }
+
+    var canMutate: Bool {
+        hasCompletedFullScan && !isWorking
+    }
+
     var rows: [HarnessRow] {
         let base: [HarnessRow]
         switch sidebar {
         case .harness(let harness): base = snapshot.rows(for: harness)
+        case .shareable: base = snapshot.shareableRows()
         case .prompts: base = []
         case .all, nil: base = snapshot.allRows()
         }
@@ -72,8 +88,25 @@ final class AppModel {
         return rows.first { $0.id == selection }
     }
 
-    func count(for harness: HarnessID) -> Int {
-        snapshot.rows(for: harness).count
+    func count(for harness: HarnessID) -> Int? {
+        if snapshot.pendingVisibility.contains(harness) { return nil }
+        return snapshot.rows(for: harness).count
+    }
+
+    func startIfNeeded() async {
+        guard !hasStarted else { return }
+        hasStarted = true
+        await refresh()
+    }
+
+    func handleDidResignActive() {
+        didResignActive = true
+    }
+
+    func handleDidBecomeActive() async {
+        guard didResignActive else { return }
+        didResignActive = false
+        await refresh()
     }
 
     func refresh() async {
@@ -87,31 +120,60 @@ final class AppModel {
             rescanRequested = false
             generation += 1
             let current = generation
+            let needsProgressive = !hasLoadedSnapshot && SkillScanner.needsExternalDiscovery(layout: layout)
+            if needsProgressive {
+                let local = await SkillScanner.scanLocal(layout: layout, generation: current)
+                if current == generation {
+                    apply(local, bumpPrompts: true)
+                }
+            }
             let result = await SkillScanner.scan(layout: layout, runner: runner, generation: current)
             guard current == generation else { continue }
-            snapshot = result
-            prompts.instructions = result.prompts
-            prompts.contentGeneration += 1
-            if let selection = prompts.selection, prompts.part(id: selection) == nil { prompts.selection = nil }
-            if let selection, snapshot.entry(id: selection) == nil { self.selection = nil }
-            if let request = deleteRequest {
-                deleteRequest = snapshot.entry(id: request.entry.id).map {
-                    DeleteRequest(entry: $0, result: DeletePlanner.plan(for: $0, in: snapshot, layout: layout))
-                }
-            }
-            if let request = pushRequest {
-                pushRequest = snapshot.entry(id: request.entry.id).map {
-                    PushRequest(entry: $0, result: PushPlanner.plan(for: $0, in: snapshot, layout: layout))
-                }
-            }
+            apply(result, bumpPrompts: !needsProgressive)
         } while rescanRequested
     }
 
+    private func apply(_ result: Snapshot, bumpPrompts: Bool) {
+        snapshot = result
+        let promptsChanged = prompts.instructions != result.prompts
+        prompts.instructions = result.prompts
+        if bumpPrompts || promptsChanged {
+            prompts.contentGeneration += 1
+        }
+        if let selection = prompts.selection, prompts.part(id: selection) == nil { prompts.selection = nil }
+        if let selection {
+            let stillVisible: Bool
+            switch sidebar {
+            case .harness(let harness):
+                stillVisible = snapshot.rows(for: harness).contains { $0.id == selection }
+            case .shareable:
+                stillVisible = snapshot.shareableRows().contains { $0.id == selection }
+            case .prompts:
+                stillVisible = false
+            case .all, nil:
+                stillVisible = snapshot.entry(id: selection) != nil
+            }
+            if !stillVisible { self.selection = nil }
+        }
+        if let request = deleteRequest {
+            deleteRequest = snapshot.entry(id: request.entry.id).map {
+                DeleteRequest(entry: $0, result: DeletePlanner.plan(for: $0, in: snapshot, layout: layout))
+            }
+        }
+        if let request = pushRequest {
+            pushRequest = snapshot.entry(id: request.entry.id).map {
+                PushRequest(entry: $0, result: PushPlanner.plan(for: $0, in: snapshot, layout: layout))
+            }
+        }
+    }
+
     func requestDelete(_ entry: SkillEntry) {
+        guard canMutate else { return }
         deleteRequest = DeleteRequest(entry: entry, result: DeletePlanner.plan(for: entry, in: snapshot, layout: layout))
     }
 
     func requestPush(_ entry: SkillEntry) {
+        guard canMutate else { return }
         pushRequest = PushRequest(entry: entry, result: PushPlanner.plan(for: entry, in: snapshot, layout: layout))
     }
 

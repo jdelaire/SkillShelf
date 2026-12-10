@@ -9,13 +9,22 @@ struct ContentView: View {
         NavigationSplitView {
             List(selection: $model.sidebar) {
                 Label("All locations", systemImage: "folder")
-                    .badge(model.snapshot.entries.count)
+                    .badge(model.hasLoadedSnapshot ? model.snapshot.entries.count : 0)
                     .tag(SidebarItem.all)
+                Label("Shareable", systemImage: "square.and.arrow.up.on.square")
+                    .badge(model.hasLoadedSnapshot ? model.snapshot.shareableRows().count : 0)
+                    .tag(SidebarItem.shareable)
                 Section("Harnesses") {
-                    ForEach(model.snapshot.harnesses) { harness in
-                        Label { Text(harness.displayName) } icon: { HarnessIcon(harness: harness) }
-                            .badge(model.count(for: harness))
-                            .tag(SidebarItem.harness(harness))
+                    if model.hasLoadedSnapshot {
+                        ForEach(model.snapshot.harnesses) { harness in
+                            HarnessSidebarRow(harness: harness)
+                        }
+                    } else {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Scanning…").foregroundStyle(.secondary)
+                        }
+                        .selectionDisabled()
                     }
                 }
                 PromptSidebarSection()
@@ -44,6 +53,9 @@ struct ContentView: View {
             }
         }
         .toolbar {
+            ToolbarItem(placement: .status) {
+                ScanStatusIndicator()
+            }
             ToolbarItemGroup {
                 Button {
                     Task { await model.refresh() }
@@ -75,44 +87,95 @@ struct ContentView: View {
     }
 }
 
+extension AppModel {
+    static let waitingForScanHelp = "Waiting for plugin scan to finish"
+}
+
+struct HarnessSidebarRow: View {
+    @Environment(AppModel.self) private var model
+    let harness: HarnessID
+
+    var body: some View {
+        if let count = model.count(for: harness) {
+            label
+                .badge(count)
+                .tag(SidebarItem.harness(harness))
+        } else {
+            HStack {
+                label
+                Spacer(minLength: 4)
+                ProgressView().controlSize(.mini)
+            }
+            .help("Checking \(harness.displayName) skills…")
+            .tag(SidebarItem.harness(harness))
+        }
+    }
+
+    private var label: some View {
+        Label { Text(harness.displayName) } icon: { HarnessIcon(harness: harness) }
+    }
+}
+
+struct ScanStatusIndicator: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if status != nil {
+                ProgressView().controlSize(.small)
+            } else {
+                Color.clear.frame(width: 16, height: 16)
+            }
+            Text(status ?? "Refreshing…")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+        }
+        .opacity(status == nil ? 0 : 1)
+        .animation(.easeInOut(duration: 0.2), value: status)
+        .accessibilityHidden(status == nil)
+    }
+
+    private var status: String? {
+        if !model.hasLoadedSnapshot { return "Loading…" }
+        if model.snapshot.isPartial { return "Checking plugins…" }
+        if model.isScanning { return "Refreshing…" }
+        return nil
+    }
+}
+
+struct LoadingStateView: View {
+    let title: String
+    let subtitle: String
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ProgressView()
+            Text(title)
+                .font(.headline)
+            Text(subtitle)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 struct SkillTable: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        @Bindable var model = model
         VStack(spacing: 0) {
-            Table(model.rows, selection: $model.selection) {
-                TableColumn("Name") { row in
-                    HStack(spacing: 6) {
-                        Text(row.entry.name)
-                        if let reason = row.entry.lockReason {
-                            Image(systemName: "lock.fill")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .help(reason)
-                        }
-                        if row.duplicate {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                                .help("Another skill with this folder name is visible to this harness.")
-                        }
-                    }
-                }
-                TableColumn("Location") { row in
-                    Text(model.layout.display(row.entry.root.path))
-                        .foregroundStyle(.secondary)
-                        .help(row.entry.entryPath)
-                }
-                TableColumn("Kind") { row in
-                    KindBadge(row: row)
-                }
-                .width(min: 90, ideal: 110)
-            }
-            .tableStyle(.inset(alternatesRowBackgrounds: false))
-            .contextMenu(forSelectionType: String.self) { ids in
-                if let id = ids.first, let entry = model.snapshot.entry(id: id) {
-                    SkillMenuItems(entry: entry)
-                }
+            if !model.hasLoadedSnapshot {
+                LoadingStateView(title: "Loading skills…", subtitle: "Scanning local skill folders.")
+            } else if case .harness(let harness) = model.sidebar, model.snapshot.pendingVisibility.contains(harness) {
+                LoadingStateView(title: "Checking \(harness.displayName) skills…", subtitle: "Waiting for the harness to report visible skills.")
+            } else if model.sidebar == .shareable {
+                shareableTable
+            } else {
+                table
             }
             if let note = statusLine {
                 Text(note)
@@ -126,10 +189,113 @@ struct SkillTable: View {
         }
     }
 
+    private var shareableTable: some View {
+        @Bindable var model = model
+        return Table(model.rows, selection: $model.selection) {
+            TableColumn("Name") { row in
+                HStack(spacing: 6) {
+                    Text(row.entry.name)
+                    if row.duplicate {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .help("Another shareable skill uses the same folder name.")
+                    }
+                }
+            }
+            TableColumn("Source") { row in
+                let directory = row.entry.resolvedPath.map { ($0 as NSString).deletingLastPathComponent } ?? row.entry.root.path
+                Text(model.layout.display(directory))
+                    .foregroundStyle(.secondary)
+                    .help(row.entry.resolvedPath ?? row.entry.entryPath)
+            }
+            TableColumn("Harnesses") { row in
+                SharedCoverageBadge(entry: row.entry)
+            }
+            .width(min: 90, ideal: 110)
+        }
+        .tableStyle(.inset(alternatesRowBackgrounds: false))
+        .contextMenu(forSelectionType: String.self) { ids in
+            if let id = ids.first, let entry = model.snapshot.entry(id: id) {
+                SkillMenuItems(entry: entry)
+            }
+        }
+    }
+
+    private var table: some View {
+        @Bindable var model = model
+        return Table(model.rows, selection: $model.selection) {
+            TableColumn("Name") { row in
+                HStack(spacing: 6) {
+                    Text(row.entry.name)
+                    if let reason = row.entry.lockReason {
+                        Image(systemName: "lock.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .help(reason)
+                    }
+                    if row.duplicate {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .help("Another skill with this folder name is visible to this harness.")
+                    }
+                }
+            }
+            TableColumn("Location") { row in
+                Text(model.layout.display(row.entry.root.path))
+                    .foregroundStyle(.secondary)
+                    .help(row.entry.entryPath)
+            }
+            TableColumn("Kind") { row in
+                KindBadge(row: row)
+            }
+            .width(min: 90, ideal: 110)
+        }
+        .tableStyle(.inset(alternatesRowBackgrounds: false))
+        .contextMenu(forSelectionType: String.self) { ids in
+            if let id = ids.first, let entry = model.snapshot.entry(id: id) {
+                SkillMenuItems(entry: entry)
+            }
+        }
+    }
+
     private var statusLine: String? {
         let parts = [model.message] + model.snapshot.notes.map(Optional.some)
         let text = parts.compactMap { $0 }.joined(separator: "  ·  ")
         return text.isEmpty ? nil : text
+    }
+}
+
+struct SharedCoverageBadge: View {
+    @Environment(AppModel.self) private var model
+    let entry: SkillEntry
+
+    var body: some View {
+        Text(label)
+            .font(.caption.weight(.medium))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.2), in: Capsule())
+            .foregroundStyle(color)
+    }
+
+    private var total: Int {
+        model.snapshot.harnesses.count
+    }
+
+    private var nativeCount: Int {
+        model.snapshot.sharedHarnesses(for: entry).filter { !$0.1 }.count
+    }
+
+    private var label: String {
+        if model.snapshot.isPartial { return "Checking…" }
+        if total > 0 && nativeCount == total { return "All \(total)" }
+        return "\(nativeCount) / \(total)"
+    }
+
+    private var color: Color {
+        if model.snapshot.isPartial { return .secondary }
+        if total > 0 && nativeCount == total { return .green }
+        return .blue
     }
 }
 
@@ -179,16 +345,16 @@ struct SkillActions: View {
         } label: {
             Label("Push to all harnesses", systemImage: "square.and.arrow.up.on.square")
         }
-        .help("Push to all harnesses")
-        .disabled(entry == nil || model.isWorking)
+        .help(model.hasCompletedFullScan ? "Push to all harnesses" : AppModel.waitingForScanHelp)
+        .disabled(entry == nil || !model.canMutate)
         Button {
             if let entry { model.requestDelete(entry) }
         } label: {
             Label("Delete", systemImage: "trash")
         }
-        .help(entry?.lockReason ?? "Delete (⌘⌫)")
+        .help(model.hasCompletedFullScan ? entry?.lockReason ?? "Delete (⌘⌫)" : AppModel.waitingForScanHelp)
         .keyboardShortcut(.delete, modifiers: .command)
-        .disabled(entry == nil || entry?.isDeletable == false || model.isWorking)
+        .disabled(entry == nil || entry?.isDeletable == false || !model.canMutate)
         Menu {
             if let entry {
                 Button("Reveal in Finder") { model.reveal(entry) }
@@ -209,9 +375,11 @@ struct SkillMenuItems: View {
 
     var body: some View {
         Button("Push to All Harnesses") { model.requestPush(entry) }
-            .disabled(model.isWorking)
+            .help(model.hasCompletedFullScan ? "" : AppModel.waitingForScanHelp)
+            .disabled(!model.canMutate)
         Button("Delete…", role: .destructive) { model.requestDelete(entry) }
-            .disabled(!entry.isDeletable || model.isWorking)
+            .help(model.hasCompletedFullScan ? entry.lockReason ?? "" : AppModel.waitingForScanHelp)
+            .disabled(!entry.isDeletable || !model.canMutate)
         Divider()
         Button("Reveal in Finder") { model.reveal(entry) }
         Button("Open SKILL.md") { model.openSkillFile(entry) }

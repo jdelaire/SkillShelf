@@ -1,12 +1,16 @@
 import Foundation
 
 public enum SkillScanner {
+    public static let discoveryTimeout: Duration = .seconds(15)
+
     public struct Inputs: Sendable {
         public var claudePluginRoots: [Root]
         public var codexPluginRoots: [Root]
         public var grokCompat: PluginReaders.GrokCompat
         public var notes: [String]
         public var visible: [HarnessID: Set<String>] = [:]
+        public var pendingVisibility: Set<HarnessID> = []
+        public var isPartial = false
 
         public init(
             claudePluginRoots: [Root] = [],
@@ -21,27 +25,70 @@ public enum SkillScanner {
         }
     }
 
+    private struct ProtectionIndex {
+        let guarded: [(root: Root, path: String)]
+        let protectedPrefixes: [String]
+        let claudeSynced: String
+
+        init(guarded: [Root], layout: Layout) {
+            self.guarded = guarded.map { (root: $0, path: Paths.canonical($0.path) ?? $0.path) }
+            self.protectedPrefixes = layout.protectedPrefixes.map { Paths.canonical($0) ?? $0 }
+            self.claudeSynced = Paths.canonical(layout.claudeSynced) ?? layout.claudeSynced
+        }
+
+        func protection(for resolved: String) -> Protection {
+            for item in guarded where item.root.kind == .plugin && Paths.isInside(resolved, item.path) {
+                if let plugin = item.root.plugin { return .plugin(plugin) }
+            }
+            for item in guarded where Paths.isInside(resolved, item.path) {
+                switch item.root.kind {
+                case .managed: return .managed
+                case .builtIn: return .builtIn
+                case .plugin, .user: break
+                }
+            }
+            for canonicalPrefix in protectedPrefixes where Paths.isInside(resolved, canonicalPrefix) {
+                return Paths.isInside(resolved, claudeSynced) ? .managed : .builtIn
+            }
+            return .none
+        }
+    }
+
+    public static func needsExternalDiscovery(layout: Layout) -> Bool {
+        layout.isInstalled(.codex) || layout.isInstalled(.muse)
+    }
+
+    @concurrent
+    public static func scanLocal(layout: Layout, generation: Int) async -> Snapshot {
+        var inputs = localInputs(layout: layout)
+        if layout.isInstalled(.muse) {
+            inputs.pendingVisibility.insert(.muse)
+        }
+        inputs.isPartial = needsExternalDiscovery(layout: layout)
+        return snapshot(layout: layout, inputs: inputs, generation: generation)
+    }
+
     @concurrent
     public static func scan(layout: Layout, runner: any CommandRunning, generation: Int) async -> Snapshot {
+        var inputs = localInputs(layout: layout)
+        async let codexTask = scanCodexPlugins(layout: layout, runner: runner)
+        async let museTask = scanMuseVisibility(layout: layout, runner: runner)
+        let codex = await codexTask
+        let muse = await museTask
+        inputs.codexPluginRoots = codex.roots
+        if let note = codex.note { inputs.notes.append(note) }
+        if let visible = muse.visible { inputs.visible[.muse] = visible }
+        if let note = muse.note { inputs.notes.append(note) }
+        return snapshot(layout: layout, inputs: inputs, generation: generation)
+    }
+
+    private static func localInputs(layout: Layout) -> Inputs {
         let files = FileManager.default
         var notes: [String] = []
         let claudePlugins = PluginReaders.claudeRoots(
             installed: files.contents(atPath: layout.claudeInstalledPlugins),
             settings: files.contents(atPath: layout.claudeSettings)
         )
-        var codexPlugins: [Root] = []
-        if layout.isInstalled(.codex) {
-            do {
-                let result = try await runner.run("codex", ["plugin", "list", "--json"])
-                if result.status == 0 {
-                    codexPlugins = PluginReaders.codexRoots(listJSON: Data(result.output.utf8), cache: layout.codexPluginCache)
-                } else {
-                    notes.append("Codex plugins not listed: `codex plugin list` exited with \(result.status).")
-                }
-            } catch {
-                notes.append("Codex plugins not listed: \(error.localizedDescription)")
-            }
-        }
         let grokConfig = files.contents(atPath: layout.grokConfig).map { String(decoding: $0, as: UTF8.self) }
         let compat = PluginReaders.grokCompat(config: grokConfig)
         if compat.hasSkillsSection {
@@ -53,18 +100,30 @@ public enum SkillScanner {
         if files.fileExists(atPath: layout.grokRegistry) {
             notes.append("Grok plugin skills are not listed yet.")
         }
-        var visible: [HarnessID: Set<String>] = [:]
-        if layout.isInstalled(.muse) {
-            if let result = try? await runner.run("muse", ["skills", "list", "--json"]), result.status == 0,
-               let paths = PluginReaders.museEntryPaths(listJSON: Data(result.output.utf8), layout: layout) {
-                visible[.muse] = paths
-            } else {
-                notes.append("Muse Code skills not confirmed with `muse skills list`; showing every folder Muse reads.")
+        return Inputs(claudePluginRoots: claudePlugins, grokCompat: compat, notes: notes)
+    }
+
+    private static func scanCodexPlugins(layout: Layout, runner: any CommandRunning) async -> (roots: [Root], note: String?) {
+        guard layout.isInstalled(.codex) else { return ([], nil) }
+        do {
+            let result = try await runner.run("codex", ["plugin", "list", "--json"], timeout: discoveryTimeout)
+            if result.status == 0 {
+                return (PluginReaders.codexRoots(listJSON: Data(result.output.utf8), cache: layout.codexPluginCache), nil)
             }
+            return ([], "Codex plugins not listed: `codex plugin list` exited with \(result.status).")
+        } catch {
+            return ([], "Codex plugins not listed: \(error.localizedDescription)")
         }
-        var inputs = Inputs(claudePluginRoots: claudePlugins, codexPluginRoots: codexPlugins, grokCompat: compat, notes: notes)
-        inputs.visible = visible
-        return snapshot(layout: layout, inputs: inputs, generation: generation)
+    }
+
+    private static func scanMuseVisibility(layout: Layout, runner: any CommandRunning) async -> (visible: Set<String>?, note: String?) {
+        guard layout.isInstalled(.muse) else { return (nil, nil) }
+        if let result = try? await runner.run("muse", ["skills", "list", "--json"], timeout: discoveryTimeout),
+           result.status == 0,
+           let paths = PluginReaders.museEntryPaths(listJSON: Data(result.output.utf8), layout: layout) {
+            return (paths, nil)
+        }
+        return (nil, "Muse Code skills not confirmed with `muse skills list`; showing every folder Muse reads.")
     }
 
     public static func harnessRoots(layout: Layout, inputs: Inputs) -> [HarnessID: [HarnessRoot]] {
@@ -123,8 +182,8 @@ public enum SkillScanner {
                 roots.append(harnessRoot.root)
             }
         }
-        let guarded = roots.filter { $0.kind != .user }
-        let entries = roots.flatMap { scanRoot($0, guarded: guarded, layout: layout) }
+        let protectionIndex = ProtectionIndex(guarded: roots.filter { $0.kind != .user }, layout: layout)
+        let entries = roots.flatMap { scanRoot($0, protectionIndex: protectionIndex, layout: layout) }
         let files = InstructionFiles()
         let environment = ProcessInfo.processInfo.environment
         var prompts: [HarnessID: [PromptPart]] = [:]
@@ -133,11 +192,12 @@ public enum SkillScanner {
         }
         return Snapshot(
             generation: generation, entries: entries, harnessRoots: harnessRoots, notes: inputs.notes,
-            visible: inputs.visible, prompts: prompts
+            visible: inputs.visible, pendingVisibility: inputs.pendingVisibility, prompts: prompts,
+            isPartial: inputs.isPartial
         )
     }
 
-    static func scanRoot(_ root: Root, guarded: [Root], layout: Layout) -> [SkillEntry] {
+    private static func scanRoot(_ root: Root, protectionIndex: ProtectionIndex, layout: Layout) -> [SkillEntry] {
         let files = FileManager.default
         guard let names = try? files.contentsOfDirectory(atPath: root.path) else { return [] }
         var entries: [SkillEntry] = []
@@ -156,7 +216,7 @@ public enum SkillScanner {
             let fields = resolved
                 .flatMap { files.contents(atPath: $0 + "/SKILL.md") }
                 .map { Frontmatter.parse(String(decoding: $0, as: UTF8.self)) } ?? [:]
-            let protection = resolved.map { protection(for: $0, guarded: guarded, layout: layout) } ?? .none
+            let protection = resolved.map { protectionIndex.protection(for: $0) } ?? .none
             entries.append(SkillEntry(
                 root: root,
                 folderName: folder,
@@ -173,27 +233,6 @@ public enum SkillScanner {
             ))
         }
         return entries
-    }
-
-    static func protection(for resolved: String, guarded: [Root], layout: Layout) -> Protection {
-        let canonicalGuarded = guarded.map { (root: $0, path: Paths.canonical($0.path) ?? $0.path) }
-        for item in canonicalGuarded where item.root.kind == .plugin && Paths.isInside(resolved, item.path) {
-            if let plugin = item.root.plugin { return .plugin(plugin) }
-        }
-        for item in canonicalGuarded where Paths.isInside(resolved, item.path) {
-            switch item.root.kind {
-            case .managed: return .managed
-            case .builtIn: return .builtIn
-            case .plugin, .user: break
-            }
-        }
-        for prefix in layout.protectedPrefixes {
-            let canonicalPrefix = Paths.canonical(prefix) ?? prefix
-            if Paths.isInside(resolved, canonicalPrefix) {
-                return Paths.isInside(resolved, Paths.canonical(layout.claudeSynced) ?? layout.claudeSynced) ? .managed : .builtIn
-            }
-        }
-        return .none
     }
 
     static func subdirectories(_ path: String) -> [String] {

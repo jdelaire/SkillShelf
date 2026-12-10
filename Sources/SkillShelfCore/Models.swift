@@ -128,7 +128,9 @@ public struct Snapshot: Sendable {
     public let harnessRoots: [HarnessID: [HarnessRoot]]
     public let notes: [String]
     public let visible: [HarnessID: Set<String>]
+    public let pendingVisibility: Set<HarnessID>
     public let prompts: [HarnessID: [PromptPart]]
+    public let isPartial: Bool
 
     public init(
         generation: Int,
@@ -136,14 +138,18 @@ public struct Snapshot: Sendable {
         harnessRoots: [HarnessID: [HarnessRoot]],
         notes: [String],
         visible: [HarnessID: Set<String>] = [:],
-        prompts: [HarnessID: [PromptPart]] = [:]
+        pendingVisibility: Set<HarnessID> = [],
+        prompts: [HarnessID: [PromptPart]] = [:],
+        isPartial: Bool = false
     ) {
         self.generation = generation
         self.entries = entries
         self.harnessRoots = harnessRoots
         self.notes = notes
         self.visible = visible
+        self.pendingVisibility = pendingVisibility
         self.prompts = prompts
+        self.isPartial = isPartial
     }
 
     public static let empty = Snapshot(generation: 0, entries: [], harnessRoots: [:], notes: [])
@@ -157,6 +163,7 @@ public struct Snapshot: Sendable {
     }
 
     public func rows(for harness: HarnessID) -> [HarnessRow] {
+        if pendingVisibility.contains(harness) { return [] }
         let roots = harnessRoots[harness] ?? []
         var rows: [HarnessRow] = []
         for harnessRoot in roots {
@@ -175,6 +182,39 @@ public struct Snapshot: Sendable {
         entries.map { HarnessRow(entry: $0, thirdParty: false, duplicate: false) }
     }
 
+    public func shareableRows() -> [HarnessRow] {
+        let candidates = entries.filter {
+            $0.resolvedPath != nil && $0.root.kind == .user && $0.protection == .none
+        }
+        var order: [String] = []
+        var grouped: [String: [SkillEntry]] = [:]
+        for entry in candidates {
+            guard let resolved = entry.resolvedPath else { continue }
+            if grouped[resolved] == nil { order.append(resolved) }
+            grouped[resolved, default: []].append(entry)
+        }
+        let representatives: [SkillEntry] = order.compactMap { resolved in
+            guard let group = grouped[resolved] else { return nil }
+            return group.first { !$0.isSymlink && $0.entryPath == resolved }
+                ?? group.first { !$0.isSymlink }
+                ?? group.first
+        }
+        .sorted {
+            let cmp = $0.name.localizedCaseInsensitiveCompare($1.name)
+            return cmp == .orderedSame ? $0.entryPath < $1.entryPath : cmp == .orderedAscending
+        }
+        var folderCounts: [String: Int] = [:]
+        for entry in representatives {
+            guard let resolved = entry.resolvedPath else { continue }
+            let name = (resolved as NSString).lastPathComponent
+            folderCounts[name, default: 0] += 1
+        }
+        return representatives.map { entry in
+            let name = entry.resolvedPath.map { ($0 as NSString).lastPathComponent } ?? entry.folderName
+            return HarnessRow(entry: entry, thirdParty: false, duplicate: folderCounts[name, default: 0] > 1)
+        }
+    }
+
     public func seenBy(_ entry: SkillEntry) -> [(HarnessID, Bool)] {
         HarnessID.allCases.compactMap { harness in
             guard isVisible(entry, to: harness),
@@ -184,8 +224,28 @@ public struct Snapshot: Sendable {
         }
     }
 
+    public func sharedHarnesses(for entry: SkillEntry) -> [(HarnessID, Bool)] {
+        let matching: [SkillEntry]
+        if let resolved = entry.resolvedPath {
+            matching = entries.filter { $0.resolvedPath == resolved }
+        } else {
+            matching = [entry]
+        }
+        return HarnessID.allCases.compactMap { harness in
+            guard !pendingVisibility.contains(harness), let roots = harnessRoots[harness] else { return nil }
+            var foundThirdParty = false
+            for candidate in matching where isVisible(candidate, to: harness) {
+                guard let match = roots.first(where: { $0.root.path == candidate.root.path }) else { continue }
+                if !match.thirdParty { return (harness, false) }
+                foundThirdParty = true
+            }
+            return foundThirdParty ? (harness, true) : nil
+        }
+    }
+
     func isVisible(_ entry: SkillEntry, to harness: HarnessID) -> Bool {
-        visible[harness].map { $0.contains(entry.entryPath) } ?? true
+        if pendingVisibility.contains(harness) { return false }
+        return visible[harness].map { $0.contains(entry.entryPath) } ?? true
     }
 
     public func entry(id: String) -> SkillEntry? {

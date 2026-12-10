@@ -8,24 +8,34 @@ public struct CommandResult: Sendable {
 
 public enum CommandError: Error, LocalizedError {
     case toolNotFound(String)
-    case timedOut(String)
+    case timedOut(String, Duration = .seconds(120))
+    case shellPathFailed
 
     public var errorDescription: String? {
         switch self {
         case .toolNotFound(let tool): "\(tool) is not on your login PATH."
-        case .timedOut(let tool): "\(tool) did not finish within 120 seconds."
+        case .timedOut(let tool, let timeout): "\(tool) did not finish within \(Int(timeout.components.seconds)) seconds."
+        case .shellPathFailed: "Could not read login PATH."
         }
     }
 }
 
 public protocol CommandRunning: Sendable {
     func run(_ tool: String, _ arguments: [String]) async throws -> CommandResult
+    func run(_ tool: String, _ arguments: [String], timeout: Duration) async throws -> CommandResult
+}
+
+public extension CommandRunning {
+    func run(_ tool: String, _ arguments: [String], timeout: Duration) async throws -> CommandResult {
+        try await run(tool, arguments)
+    }
 }
 
 public actor LoginShellRunner: CommandRunning {
     private let home: String
     private let timeout: Duration
     private var loginPath: String?
+    private var pathTask: Task<String, Error>?
 
     public init(home: String = NSHomeDirectory(), timeout: Duration = .seconds(120)) {
         self.home = home
@@ -33,10 +43,14 @@ public actor LoginShellRunner: CommandRunning {
     }
 
     public func run(_ tool: String, _ arguments: [String]) async throws -> CommandResult {
+        try await run(tool, arguments, timeout: timeout)
+    }
+
+    public func run(_ tool: String, _ arguments: [String], timeout: Duration) async throws -> CommandResult {
         guard let executable = await resolve(tool) else { throw CommandError.toolNotFound(tool) }
         let environment = await loginEnvironment()
         let result = try await Self.launch(executable, arguments, environment, home, timeout)
-        if result.timedOut { throw CommandError.timedOut(tool) }
+        if result.timedOut { throw CommandError.timedOut(tool, timeout) }
         return CommandResult(status: result.status, output: result.output, error: result.error)
     }
 
@@ -54,12 +68,28 @@ public actor LoginShellRunner: CommandRunning {
 
     private func resolvedPath() async throws -> String {
         if let loginPath { return loginPath }
-        let result = try await Self.launch(
-            "/bin/zsh", ["-lc", "print -r -- $PATH"], ProcessInfo.processInfo.environment, home, .seconds(30)
-        )
-        let path = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        loginPath = path
-        return path
+        if let pathTask { return try await pathTask.value }
+        let home = self.home
+        let task = Task<String, Error> {
+            let result = try await Self.launch(
+                "/bin/zsh", ["-lc", "print -r -- $PATH"], ProcessInfo.processInfo.environment, home, .seconds(30)
+            )
+            let path = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !result.timedOut, result.status == 0, !path.isEmpty else {
+                throw CommandError.shellPathFailed
+            }
+            return path
+        }
+        pathTask = task
+        do {
+            let path = try await task.value
+            loginPath = path
+            pathTask = nil
+            return path
+        } catch {
+            pathTask = nil
+            throw error
+        }
     }
 
     private final class Box: @unchecked Sendable {
