@@ -5,6 +5,7 @@ import SwiftUI
 struct HarnessIcon: View {
     @Environment(\.colorScheme) private var colorScheme
     let harness: HarnessID
+    var size: CGFloat = 17
 
     var body: some View {
         if let image = HarnessIcons.shared.image(for: harness, dark: colorScheme == .dark) {
@@ -13,7 +14,7 @@ struct HarnessIcon: View {
                 .resizable()
                 .interpolation(.high)
                 .aspectRatio(contentMode: .fit)
-                .frame(width: 17, height: 17)
+                .frame(width: size, height: size)
         } else {
             Image(systemName: "terminal")
         }
