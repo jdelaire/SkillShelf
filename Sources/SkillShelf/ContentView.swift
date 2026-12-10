@@ -69,6 +69,13 @@ struct ContentView: View {
                         .frame(width: 220)
                 } else {
                     SkillActions(entry: model.selectedRow?.entry)
+                    Button {
+                        model.requestOrganize()
+                    } label: {
+                        Label("Organize into ~/.agents/skills", systemImage: "tray.and.arrow.down")
+                    }
+                    .help(model.hasCompletedFullScan ? "Organize shareable skills into ~/.agents/skills" : AppModel.waitingForScanHelp)
+                    .disabled(!model.canMutate)
                     SearchField(text: $model.search, prompt: "Search skills")
                         .frame(width: 220)
                 }
@@ -76,6 +83,7 @@ struct ContentView: View {
         }
         .sheet(item: $model.deleteRequest) { DeleteSheet(request: $0) }
         .sheet(item: $model.pushRequest) { PushSheet(request: $0) }
+        .sheet(item: $model.organizeRequest) { OrganizeSheet(request: $0) }
         .alert("Something went wrong", isPresented: Binding(
             get: { model.errorMessage != nil },
             set: { if !$0 { model.errorMessage = nil } }
@@ -357,6 +365,11 @@ struct SkillActions: View {
         .disabled(entry == nil || entry?.isDeletable == false || !model.canMutate)
         Menu {
             if let entry {
+                if entry.root.kind == .user && entry.protection == .none && !entry.isBroken {
+                    Button("Move to ~/.agents/skills…") { model.requestOrganize(entry: entry) }
+                        .disabled(!model.canMutate)
+                    Divider()
+                }
                 Button("Reveal in Finder") { model.reveal(entry) }
                 Button("Open SKILL.md") { model.openSkillFile(entry) }
                     .disabled(entry.isBroken)
@@ -377,6 +390,11 @@ struct SkillMenuItems: View {
         Button("Push to All Harnesses") { model.requestPush(entry) }
             .help(model.hasCompletedFullScan ? "" : AppModel.waitingForScanHelp)
             .disabled(!model.canMutate)
+        if entry.root.kind == .user && entry.protection == .none && !entry.isBroken {
+            Button("Move to ~/.agents/skills…") { model.requestOrganize(entry: entry) }
+                .help(model.hasCompletedFullScan ? "" : AppModel.waitingForScanHelp)
+                .disabled(!model.canMutate)
+        }
         Button("Delete…", role: .destructive) { model.requestDelete(entry) }
             .help(model.hasCompletedFullScan ? entry.lockReason ?? "" : AppModel.waitingForScanHelp)
             .disabled(!entry.isDeletable || !model.canMutate)

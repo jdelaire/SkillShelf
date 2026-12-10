@@ -261,3 +261,118 @@ public enum PushPlanner {
         return ([base] + missing).joined(separator: "/")
     }
 }
+
+public struct OrganizeItem: Sendable, Hashable, Identifiable {
+    public enum Action: Sendable, Hashable {
+        case move(
+            source: PathExpectation,
+            destination: String,
+            replaceSourceWithLink: Bool,
+            retargetLinks: [PathExpectation]
+        )
+        case skip(reason: String)
+    }
+
+    public let entry: SkillEntry
+    public let action: Action
+
+    public var id: String { entry.id }
+}
+
+public struct OrganizePlan: Sendable, Hashable {
+    public let items: [OrganizeItem]
+    public let externalCount: Int
+    public let alreadyOrganizedCount: Int
+
+    public var moves: [OrganizeItem] {
+        items.filter { if case .move = $0.action { true } else { false } }
+    }
+
+    public var skipped: [OrganizeItem] {
+        items.filter { if case .skip = $0.action { true } else { false } }
+    }
+}
+
+public enum OrganizePlanner {
+    public static func plan(
+        in snapshot: Snapshot,
+        layout: Layout,
+        entries: [SkillEntry]? = nil,
+        keepRedundantLinks: Bool = false
+    ) -> OrganizePlan {
+        let candidates = entries ?? snapshot.shareableRows().map(\.entry)
+        let canonicalAgents = Paths.canonical(layout.agentsSkills) ?? layout.agentsSkills
+        var alreadyOrganized = 0
+        var external = 0
+        var movable: [SkillEntry] = []
+
+        for entry in candidates {
+            guard let resolved = entry.resolvedPath, entry.root.kind == .user, entry.protection == .none else { continue }
+            if Paths.isInside(resolved, canonicalAgents) {
+                alreadyOrganized += 1
+                continue
+            }
+            guard let owner = DeletePlanner.userRootFolder(at: resolved, snapshot) else {
+                external += 1
+                continue
+            }
+            if !movable.contains(where: { $0.id == owner.id }) {
+                movable.append(owner)
+            }
+        }
+
+        var nameCounts: [String: Int] = [:]
+        for owner in movable {
+            nameCounts[owner.folderName, default: 0] += 1
+        }
+
+        let files = FileManager.default
+        var items: [OrganizeItem] = []
+        for owner in movable {
+            let name = owner.folderName
+            let destination = layout.agentsSkills + "/" + name
+            if nameCounts[name, default: 0] > 1 {
+                items.append(OrganizeItem(
+                    entry: owner,
+                    action: .skip(reason: "Multiple distinct skills named \(name) exist. Resolve the conflict first.")
+                ))
+                continue
+            }
+            if (try? files.attributesOfItem(atPath: destination)) != nil {
+                items.append(OrganizeItem(
+                    entry: owner,
+                    action: .skip(reason: "\(layout.display(destination)) already exists.")
+                ))
+                continue
+            }
+            let replaceWithLink = keepRedundantLinks || needsLinkAtOriginalRoot(owner.root.path, in: snapshot, layout: layout)
+            let retargetLinks = DeletePlanner.incomingLinks(to: owner.entryPath, snapshot)
+                .filter { $0.path != destination }
+            items.append(OrganizeItem(
+                entry: owner,
+                action: .move(
+                    source: .folder(owner.entryPath),
+                    destination: destination,
+                    replaceSourceWithLink: replaceWithLink,
+                    retargetLinks: retargetLinks
+                )
+            ))
+        }
+
+        return OrganizePlan(items: items, externalCount: external, alreadyOrganizedCount: alreadyOrganized)
+    }
+
+    static func needsLinkAtOriginalRoot(_ rootPath: String, in snapshot: Snapshot, layout: Layout) -> Bool {
+        let canonicalAgents = Paths.canonical(layout.agentsSkills) ?? layout.agentsSkills
+        let owners = snapshot.harnesses.filter { harness in
+            snapshot.harnessRoots[harness]?.contains { !$0.thirdParty && $0.root.path == rootPath } == true
+        }
+        if owners.isEmpty { return true }
+        return owners.contains { harness in
+            let readsAgents = snapshot.harnessRoots[harness]?.contains {
+                !$0.thirdParty && (Paths.canonical($0.root.path) ?? $0.root.path) == canonicalAgents
+            } == true
+            return !readsAgents
+        }
+    }
+}

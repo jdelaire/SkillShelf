@@ -110,3 +110,66 @@ import Testing
         }
     }
 }
+
+@Suite struct OrganizePlannerTests {
+    @Test func movesNonGenericFoldersRetargetsLinksAndRespectsRedundantLinkOption() throws {
+        let fixture = try Fixture(installed: [.claude, .codex, .cursor])
+        defer { fixture.remove() }
+        try fixture.skill(".claude/skills/alpha")
+        try fixture.skill(".codex/skills/beta")
+        try fixture.link(".cursor/skills/beta", to: "../../.codex/skills/beta")
+        try fixture.skill(".agents/skills/already")
+        try fixture.skill("Developer/skills/external")
+        try fixture.link(".claude/skills/external", to: "../../Developer/skills/external")
+        try fixture.skill(".cursor/skills-cursor/builtin")
+
+        let snapshot = fixture.snapshot()
+        let keepPlan = OrganizePlanner.plan(in: snapshot, layout: fixture.layout, keepRedundantLinks: true)
+        #expect(keepPlan.alreadyOrganizedCount == 1)
+        #expect(keepPlan.externalCount == 1)
+        #expect(keepPlan.moves.map(\.entry.folderName) == ["alpha", "beta"])
+        for item in keepPlan.moves {
+            guard case .move(_, _, let replaceWithLink, _) = item.action else { Issue.record("expected move"); return }
+            #expect(replaceWithLink)
+        }
+
+        let cleanPlan = OrganizePlanner.plan(in: snapshot, layout: fixture.layout, keepRedundantLinks: false)
+        let cleanAlpha = try #require(cleanPlan.moves.first { $0.entry.folderName == "alpha" })
+        let cleanBeta = try #require(cleanPlan.moves.first { $0.entry.folderName == "beta" })
+        if case .move(_, _, let alphaLink, _) = cleanAlpha.action { #expect(alphaLink) }
+        if case .move(_, _, let betaLink, let retarget) = cleanBeta.action {
+            #expect(!betaLink)
+            #expect(retarget.map(\.path) == [fixture.layout.path(".cursor/skills/beta")])
+        }
+
+        let outcome = try Mutator.preflightAndOrganize(keepPlan, layout: fixture.layout)
+        #expect(outcome == OrganizeOutcome(moved: 2, linked: 2, retargeted: 1))
+        #expect(Paths.canonical(fixture.layout.path(".claude/skills/alpha")) == fixture.layout.path(".agents/skills/alpha"))
+        #expect(Paths.canonical(fixture.layout.path(".codex/skills/beta")) == fixture.layout.path(".agents/skills/beta"))
+        #expect(Paths.canonical(fixture.layout.path(".cursor/skills/beta")) == fixture.layout.path(".agents/skills/beta"))
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: fixture.layout.path(".cursor/skills/beta"))) == "../../.agents/skills/beta")
+        #expect(FileManager.default.fileExists(atPath: fixture.layout.path("Developer/skills/external/SKILL.md")))
+    }
+
+    @Test func skipsBatchAndDestinationConflictsAndPreflightsAtomically() throws {
+        let fixture = try Fixture(installed: [.claude, .codex])
+        defer { fixture.remove() }
+        try fixture.skill(".claude/skills/clash")
+        try fixture.skill(".codex/skills/clash")
+        try fixture.skill(".agents/skills/taken")
+        try fixture.skill(".claude/skills/taken")
+        try fixture.skill(".claude/skills/solo")
+
+        let snapshot = fixture.snapshot()
+        let plan = OrganizePlanner.plan(in: snapshot, layout: fixture.layout, keepRedundantLinks: true)
+
+        #expect(plan.moves.map(\.entry.folderName) == ["solo"])
+        #expect(Set(plan.skipped.map(\.entry.folderName)) == ["clash", "taken"])
+
+        try fixture.skill(".agents/skills/solo")
+        #expect(throws: MutationError.self) {
+            _ = try Mutator.preflightAndOrganize(plan, layout: fixture.layout)
+        }
+        #expect(FileManager.default.fileExists(atPath: fixture.layout.path(".claude/skills/solo/SKILL.md")))
+    }
+}

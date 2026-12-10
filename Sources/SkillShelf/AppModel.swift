@@ -21,6 +21,13 @@ struct PushRequest: Identifiable {
     var id: String { entry.id }
 }
 
+struct OrganizeRequest: Identifiable {
+    let id: String
+    let targetEntry: SkillEntry?
+    let keepRedundantLinks: Bool
+    let plan: OrganizePlan
+}
+
 @MainActor
 @Observable
 final class AppModel {
@@ -39,6 +46,7 @@ final class AppModel {
     var isWorking = false
     var deleteRequest: DeleteRequest?
     var pushRequest: PushRequest?
+    var organizeRequest: OrganizeRequest?
     var message: String?
     var errorMessage: String?
     private var generation = 0
@@ -165,6 +173,21 @@ final class AppModel {
                 PushRequest(entry: $0, result: PushPlanner.plan(for: $0, in: snapshot, layout: layout))
             }
         }
+        if let request = organizeRequest {
+            if let target = request.targetEntry {
+                organizeRequest = snapshot.entry(id: target.id).map {
+                    OrganizeRequest(
+                        id: request.id, targetEntry: $0, keepRedundantLinks: request.keepRedundantLinks,
+                        plan: OrganizePlanner.plan(in: snapshot, layout: layout, entries: [$0], keepRedundantLinks: request.keepRedundantLinks)
+                    )
+                }
+            } else {
+                organizeRequest = OrganizeRequest(
+                    id: request.id, targetEntry: nil, keepRedundantLinks: request.keepRedundantLinks,
+                    plan: OrganizePlanner.plan(in: snapshot, layout: layout, keepRedundantLinks: request.keepRedundantLinks)
+                )
+            }
+        }
     }
 
     func requestDelete(_ entry: SkillEntry) {
@@ -175,6 +198,40 @@ final class AppModel {
     func requestPush(_ entry: SkillEntry) {
         guard canMutate else { return }
         pushRequest = PushRequest(entry: entry, result: PushPlanner.plan(for: entry, in: snapshot, layout: layout))
+    }
+
+    func requestOrganize(entry: SkillEntry? = nil, keepRedundantLinks: Bool = true) {
+        guard canMutate else { return }
+        let entries = entry.map { [$0] }
+        let plan = OrganizePlanner.plan(in: snapshot, layout: layout, entries: entries, keepRedundantLinks: keepRedundantLinks)
+        organizeRequest = OrganizeRequest(
+            id: entry?.id ?? "all", targetEntry: entry, keepRedundantLinks: keepRedundantLinks, plan: plan
+        )
+    }
+
+    func updateOrganize(keepRedundantLinks: Bool) {
+        guard let request = organizeRequest else { return }
+        let entries = request.targetEntry.map { [$0] }
+        let plan = OrganizePlanner.plan(in: snapshot, layout: layout, entries: entries, keepRedundantLinks: keepRedundantLinks)
+        organizeRequest = OrganizeRequest(
+            id: request.id, targetEntry: request.targetEntry, keepRedundantLinks: keepRedundantLinks, plan: plan
+        )
+    }
+
+    func organize(_ plan: OrganizePlan) async {
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            let outcome = try await mutator.perform(plan)
+            organizeRequest = nil
+            var parts = ["Moved \(outcome.moved) skill\(outcome.moved == 1 ? "" : "s") to ~/.agents/skills"]
+            if outcome.linked > 0 { parts.append("created \(outcome.linked) link\(outcome.linked == 1 ? "" : "s")") }
+            if outcome.retargeted > 0 { parts.append("retargeted \(outcome.retargeted) link\(outcome.retargeted == 1 ? "" : "s")") }
+            message = parts.joined(separator: ", ") + "."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        await refresh()
     }
 
     func perform(_ option: DeleteOption) async {
