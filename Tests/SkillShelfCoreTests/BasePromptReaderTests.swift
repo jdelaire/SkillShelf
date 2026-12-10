@@ -205,15 +205,37 @@ struct BasePromptReaderTests {
         #expect(try JSONDecoder().decode([String].self, from: data) == ["codex.txt"])
     }
 
-    @Test(arguments: [HarnessID.claude, .cursor, .grok, .antigravity, .muse])
-    func closedHarnessIsUnavailable(_ harness: HarnessID) async throws {
+    @Test(arguments: [HarnessID.claude, .grok, .muse])
+    func capturableClosedHarnessPromptsCapture(_ harness: HarnessID) async throws {
         let f = try Fixture(); defer { f.remove() }
         let fetcher = CountingFetcher()
         let result = await BasePromptReader.read(harness: harness, layout: f.layout, runner: StubRunner(output: "2.1.312"), fetcher: fetcher, cacheRoot: f.layout.path("cache"))
         #expect(result.version == "2.1.312")
-        #expect(result.parts.map(\.status) == [.unavailable("Closed source. Use Capture.")])
+        #expect(result.parts.map(\.status) == [.unavailable("Not captured yet. Run Capture to retrieve the base prompt.")])
         #expect(result.parts.first?.source == PromptSource.none)
         #expect(await fetcher.count == 0)
+    }
+
+    @Test(arguments: [
+        (HarnessID.cursor, "Prompt is assembled on Cursor's servers"),
+        (HarnessID.antigravity, "Prompt is assembled on Antigravity's servers"),
+    ])
+    func serverSideHarnessReportsUnavailableReason(_ harness: HarnessID, expected: String) async throws {
+        let f = try Fixture(); defer { f.remove() }
+        let fetcher = CountingFetcher()
+        let result = await BasePromptReader.read(harness: harness, layout: f.layout, runner: StubRunner(output: "2026.11.22-e9042b2"), fetcher: fetcher, cacheRoot: f.layout.path("cache"))
+        #expect(result.version == "2026.11.22-e9042b2")
+        #expect(result.parts.map(\.status) == [.unavailable(expected)])
+        #expect(result.parts.first?.source == PromptSource.none)
+        #expect(await fetcher.count == 0)
+    }
+
+    @Test func versionFallsBackAcrossCLINames() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        let runner = FallbackVersionRunner(succeedingTool: "cursor-agent", output: "2026.11.22-e9042b2\n")
+        let result = await BasePromptReader.read(harness: .cursor, layout: f.layout, runner: runner, fetcher: FailingFetcher(), cacheRoot: f.layout.path("cache"))
+        #expect(result.version == "2026.11.22-e9042b2")
+        #expect(await runner.attempted == ["cursor", "cursor-agent"])
     }
 
     @Test func versionFailureIsReported() async throws {
@@ -256,4 +278,23 @@ struct BasePromptReaderTests {
 
 private extension Array {
     var only: Element? { count == 1 ? first : nil }
+}
+
+private actor FallbackVersionRunner: CommandRunning {
+    let succeedingTool: String
+    let output: String
+    var attempted: [String] = []
+
+    init(succeedingTool: String, output: String) {
+        self.succeedingTool = succeedingTool
+        self.output = output
+    }
+
+    func run(_ command: String, _ arguments: [String]) async throws -> CommandResult {
+        attempted.append(command)
+        if command == succeedingTool {
+            return CommandResult(status: 0, output: output, error: "")
+        }
+        throw CommandError.toolNotFound(command)
+    }
 }

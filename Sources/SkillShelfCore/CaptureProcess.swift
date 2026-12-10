@@ -31,11 +31,18 @@ public protocol CaptureProcessHandle: Sendable {
 
 public protocol CaptureProcessLaunching: Sendable {
     func launch(argv: [String], environment: [String: String], cwd: String) throws -> any CaptureProcessHandle
+    func launch(argv: [String], environment: [String: String], cwd: String, stdin: String?) throws -> any CaptureProcessHandle
+}
+
+public extension CaptureProcessLaunching {
+    func launch(argv: [String], environment: [String: String], cwd: String, stdin: String?) throws -> any CaptureProcessHandle {
+        try launch(argv: argv, environment: environment, cwd: cwd)
+    }
 }
 
 public enum CaptureEnvironment {
     public static func sanitized(_ base: [String: String]) -> [String: String] {
-        let prefixes = ["ANTHROPIC_", "OPENAI_", "GOOGLE_", "XAI_"]
+        let prefixes = ["ANTHROPIC_", "OPENAI_", "GOOGLE_", "XAI_", "GROK_"]
         let exact: Set<String> = [
             "CLAUDE_CODE_OAUTH_TOKEN", "GEMINI_API_KEY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"
         ]
@@ -50,12 +57,18 @@ public struct SpawnLauncher: CaptureProcessLaunching {
     public init() {}
 
     public func launch(argv: [String], environment: [String: String], cwd: String) throws -> any CaptureProcessHandle {
+        try launch(argv: argv, environment: environment, cwd: cwd, stdin: nil)
+    }
+
+    public func launch(argv: [String], environment: [String: String], cwd: String, stdin: String?) throws -> any CaptureProcessHandle {
         guard let executable = argv.first, !executable.isEmpty,
               !argv.contains(where: { $0.utf8.contains(0) }), !cwd.utf8.contains(0),
               environment.allSatisfy({ key, value in
                   !key.isEmpty && !key.contains("=") && !key.utf8.contains(0) && !value.utf8.contains(0)
               }) else { throw POSIXError(.EINVAL) }
 
+        var input: [Int32]? = try stdin == nil ? nil : makePipe()
+        defer { input?.forEach { if $0 >= 0 { close($0) } } }
         var output = try makePipe()
         defer { output.forEach { if $0 >= 0 { close($0) } } }
         var error = try makePipe()
@@ -64,10 +77,14 @@ public struct SpawnLauncher: CaptureProcessLaunching {
         var actions: posix_spawn_file_actions_t?
         try check(posix_spawn_file_actions_init(&actions))
         defer { posix_spawn_file_actions_destroy(&actions) }
-        try check(posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0))
+        if let input {
+            try check(posix_spawn_file_actions_adddup2(&actions, input[0], STDIN_FILENO))
+        } else {
+            try check(posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0))
+        }
         try check(posix_spawn_file_actions_adddup2(&actions, output[1], STDOUT_FILENO))
         try check(posix_spawn_file_actions_adddup2(&actions, error[1], STDERR_FILENO))
-        for descriptor in output + error {
+        for descriptor in (input ?? []) + output + error {
             try check(posix_spawn_file_actions_addclose(&actions, descriptor))
         }
         if #available(macOS 26.0, *) {
@@ -102,6 +119,27 @@ public struct SpawnLauncher: CaptureProcessLaunching {
             }
         }
         try check(result)
+        if var pipeIn = input {
+            close(pipeIn[0])
+            pipeIn[0] = -1
+            let writeFD = pipeIn[1]
+            pipeIn[1] = -1
+            input = pipeIn
+            let payload = Data((stdin ?? "").utf8)
+            DispatchQueue.global(qos: .utility).async {
+                defer { close(writeFD) }
+                payload.withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    var written = 0
+                    while written < raw.count {
+                        let count = write(writeFD, base.advanced(by: written), raw.count - written)
+                        if count < 0 && errno == EINTR { continue }
+                        if count <= 0 { break }
+                        written += count
+                    }
+                }
+            }
+        }
         close(output[1])
         output[1] = -1
         close(error[1])

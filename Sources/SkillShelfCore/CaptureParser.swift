@@ -27,11 +27,24 @@ public struct CaptureSections: Sendable {
 
 public enum CaptureParser {
     public static func mainRequest(_ requests: [CapturedRequest], sentinel: String) -> MainRequest {
+        var bestTools: (index: Int, tools: Int, bytes: Int)?
         var bestGuess: Int?
         for (index, request) in requests.enumerated() where request.body.contains(sentinel) {
-            if hasTools(request.body) { return .found(index) }
-            if bestGuess == nil { bestGuess = index }
+            let count = toolCount(request.body)
+            if count > 0 {
+                let bytes = request.body.utf8.count
+                if let current = bestTools {
+                    if count > current.tools || (count == current.tools && bytes > current.bytes) {
+                        bestTools = (index, count, bytes)
+                    }
+                } else {
+                    bestTools = (index, count, bytes)
+                }
+            } else if bestGuess == nil {
+                bestGuess = index
+            }
         }
+        if let bestTools { return .found(bestTools.index) }
         return bestGuess.map(MainRequest.bestGuess) ?? .unknown
     }
 
@@ -80,9 +93,13 @@ public enum CaptureParser {
     }
 
     public static func hasTools(_ body: String) -> Bool {
+        toolCount(body) > 0
+    }
+
+    public static func toolCount(_ body: String) -> Int {
         guard let object = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
-              let tools = tools(in: object) else { return false }
-        return !tools.isEmpty
+              let tools = tools(in: object) else { return 0 }
+        return tools.count
     }
 
     private static func tools(in object: [String: Any]) -> [Any]? {

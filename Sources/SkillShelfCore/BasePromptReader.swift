@@ -38,14 +38,7 @@ public enum BasePromptReader {
     ) async -> BasePrompts {
         let installedVersion: String
         do {
-            let result = try await runner.run(harness == .antigravity ? "agy" : harness.rawValue, ["--version"])
-            guard result.status == 0, let parsed = version(from: result.output) else {
-                return unavailable(
-                    harness: harness,
-                    reason: "Could not read version: " + firstLine(result.error, result.output)
-                )
-            }
-            installedVersion = parsed
+            installedVersion = try await resolveVersion(for: harness, runner: runner)
         } catch {
             return unavailable(harness: harness, reason: "Could not read version: " + firstLine(error.localizedDescription))
         }
@@ -58,8 +51,44 @@ public enum BasePromptReader {
         case .opencode:
             return await openCode(version: installedVersion, fetcher: fetcher, cacheRoot: cacheRoot)
         default:
-            return unavailable(harness: harness, version: installedVersion, reason: "Closed source. Use Capture.")
+            if CaptureAdapters.adapter(for: harness) != nil {
+                return unavailable(
+                    harness: harness,
+                    version: installedVersion,
+                    reason: "Not captured yet. Run Capture to retrieve the base prompt."
+                )
+            }
+            return unavailable(
+                harness: harness,
+                version: installedVersion,
+                reason: CaptureAdapters.unavailableReason(for: harness) ?? "Closed source."
+            )
         }
+    }
+
+    private struct VersionError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    private static func resolveVersion(for harness: HarnessID, runner: any CommandRunning) async throws -> String {
+        var firstFailure: String?
+        for tool in harness.cliNames {
+            do {
+                let result = try await runner.run(tool, ["--version"])
+                if result.status == 0, let parsed = version(from: result.output) {
+                    return parsed
+                }
+                if firstFailure == nil {
+                    firstFailure = firstLine(result.error, result.output)
+                }
+            } catch {
+                if firstFailure == nil {
+                    firstFailure = firstLine(error.localizedDescription)
+                }
+            }
+        }
+        throw VersionError(message: firstFailure ?? "Unknown version")
     }
 
     public static func version(from output: String) -> String? {

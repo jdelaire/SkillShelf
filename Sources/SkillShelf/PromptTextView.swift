@@ -13,31 +13,45 @@ struct PromptTextView: View {
         let loadID = "\(part.id)#\(model.prompts.contentGeneration)#\(reload)"
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                PromptTextHeader(part: part, layout: model.layout)
+                PromptTextHeader(part: part, layout: model.layout, prompts: model.prompts)
                 Divider()
-                if let loaded, loaded.id == loadID {
-                    switch loaded.parsed {
-                    case .rendered(_, let content):
-                        Markdown(content, baseURL: baseURL)
-                            .markdownTheme(.shelf)
-                            .markdownImageProvider(LocalImageProvider())
-                            .markdownInlineImageProvider(LocalInlineImageProvider())
-                            .textSelection(.enabled)
-                            .frame(maxWidth: 720, alignment: .leading)
-                    case .failed(let reason):
-                        Label(reason, systemImage: "exclamationmark.triangle")
+                switch part.status {
+                case .missing:
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("This instruction file has not been created yet.", systemImage: "doc.badge.ellipsis")
                             .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                        Button("Retry") { reload += 1 }
                     }
-                } else {
-                    ProgressView().controlSize(.small)
+                case .unavailable(let reason):
+                    unavailableView(reason: reason)
+                case .present:
+                    if let loaded, loaded.id == loadID {
+                        switch loaded.parsed {
+                        case .rendered(_, let content):
+                            Markdown(content, baseURL: baseURL)
+                                .markdownTheme(.shelf)
+                                .markdownImageProvider(LocalImageProvider())
+                                .markdownInlineImageProvider(LocalInlineImageProvider())
+                                .textSelection(.enabled)
+                                .frame(maxWidth: 720, alignment: .leading)
+                        case .failed(let reason):
+                            Label(reason, systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                            Button("Retry") { reload += 1 }
+                        }
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
                 }
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task(id: loadID) {
+            guard part.status == .present else {
+                loaded = nil
+                return
+            }
             let text = await PromptContent.load(part, fetcher: URLSessionFetcher())
             guard !Task.isCancelled else { return }
             let parsed = await Self.parse(text)
@@ -51,11 +65,68 @@ struct PromptTextView: View {
         }
     }
 
+    @ViewBuilder
+    private func unavailableView(reason: String) -> some View {
+        if reason.hasPrefix("Could not") {
+            VStack(alignment: .leading, spacing: 10) {
+                Label(reason, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                Button("Retry") {
+                    if part.layer == .base {
+                        Task { await model.prompts.loadBase(part.harness, force: true) }
+                    } else {
+                        reload += 1
+                    }
+                }
+            }
+        } else if part.layer == .base, CaptureAdapters.adapter(for: part.harness) != nil {
+            VStack(alignment: .leading, spacing: 12) {
+                Label(reason, systemImage: "tray.and.arrow.down")
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                Text("SkillShelf runs \(part.harness.displayName) inside a loopback-only network sandbox with a placeholder API key to inspect the system prompt it sends.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: 560, alignment: .leading)
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await model.prompts.capture(part.harness) }
+                    } label: {
+                        if model.prompts.capturing == part.harness {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Text("Capturing...")
+                            }
+                        } else {
+                            Label("Capture base prompt", systemImage: "arrow.down.circle")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.prompts.capturing != nil)
+                }
+                if let error = model.prompts.captureError[part.harness] {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                }
+            }
+        } else {
+            Label(reason, systemImage: "info.circle")
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
+    }
+
     private var baseURL: URL? {
         switch part.source {
-        case .file(let path, _), .capture(let path): URL(fileURLWithPath: path).deletingLastPathComponent()
-        case .remote(let url, _): url.deletingLastPathComponent()
-        case .none: nil
+        case .file(let path, _), .capture(let path), .capturedBase(let path):
+            URL(fileURLWithPath: path).deletingLastPathComponent()
+        case .remote(let url, _):
+            url.deletingLastPathComponent()
+        case .none:
+            nil
         }
     }
 
@@ -98,10 +169,30 @@ struct PromptTextView: View {
 private struct PromptTextHeader: View {
     let part: PromptPart
     let layout: SkillShelfCore.Layout
+    let prompts: PromptState
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(part.title).font(.title2.weight(.semibold))
+            HStack(alignment: .firstTextBaseline) {
+                Text(part.title).font(.title2.weight(.semibold))
+                Spacer()
+                if case .capturedBase = part.source,
+                   case .loaded(let base) = prompts.base[part.harness],
+                   let installed = base.version,
+                   part.version != installed {
+                    Button {
+                        Task { await prompts.capture(part.harness) }
+                    } label: {
+                        if prompts.capturing == part.harness {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("Recapture for v\(installed)")
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(prompts.capturing != nil)
+                }
+            }
             switch part.source {
             case .file(let path, let key):
                 Text(layout.display(path))
@@ -114,7 +205,7 @@ private struct PromptTextHeader: View {
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                 }
-            case .capture(let path):
+            case .capture(let path), .capturedBase(let path):
                 Text(layout.display(path))
                     .font(.callout.monospaced())
                     .foregroundStyle(.secondary)
@@ -176,8 +267,10 @@ private struct PromptActions: View {
 
     private var fileURL: URL? {
         switch source {
-        case .file(let path, _), .capture(let path): URL(fileURLWithPath: path)
-        case .remote, .none: nil
+        case .file(let path, _), .capture(let path), .capturedBase(let path):
+            URL(fileURLWithPath: path)
+        case .remote, .none:
+            nil
         }
     }
 

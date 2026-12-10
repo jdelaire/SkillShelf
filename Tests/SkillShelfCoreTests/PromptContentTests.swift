@@ -448,6 +448,23 @@ struct PromptContentTests {
         return text
     }
 
+    @Test func capturedBaseExtractsSystemPromptMarkdown() async throws {
+        let f = try Fixture(); defer { f.remove() }
+        let body = #"{"instructions":"You are Muse Code.","input":[{"role":"user","content":"S"}],"tools":[{"type":"function","name":"muse"}]}"#
+        let record = CaptureRecord(
+            harness: "muse", version: "1.4.28", adapter: "muse", command: [], date: .now,
+            notes: ["sentinel: S"],
+            requests: [CapturedRequest(method: "POST", path: "/responses", body: body, bodyEncoding: nil)],
+            diagnostics: nil
+        )
+        let path = try record.save(to: f.layout.path("captures/muse"))
+        let basePart = PromptPart(
+            harness: .muse, layer: .base, title: "Captured system prompt",
+            source: .capturedBase(path: path), status: .present, version: "1.4.28"
+        )
+        #expect(await PromptContent.load(basePart, fetcher: FailingFetcher()) == .markdown("You are Muse Code."))
+    }
+
     private func markdownHeadings(_ source: String) throws -> [String] {
         let markdown = try AttributedString(markdown: source)
         return markdown.runs[\.presentationIntent].compactMap { intent, range in

@@ -31,7 +31,7 @@ public actor PromptCapture {
         isRunning = true
         defer { isRunning = false }
         let sentinel = "SKILLSHELF_CAPTURE_" + UUID().uuidString
-        let listener = CaptureListener(format: adapter.format)
+        let listener = CaptureListener(format: adapter.format, getResponses: adapter.getResponses)
         let directoryID = UUID()
         let directory = URL(fileURLWithPath: tempRoot, isDirectory: true)
             .appendingPathComponent("skillshelf-capture-" + directoryID.uuidString).path
@@ -53,12 +53,15 @@ public actor PromptCapture {
                 var environment = CaptureEnvironment.sanitized(await loginEnvironment())
                 home = environment["HOME"] ?? NSHomeDirectory()
                 try Task.checkCancellation()
-                let launch = adapter.launch("http://127.0.0.1:\(port)", sentinel)
+                let baseURL = "http://127.0.0.1:\(port)"
+                let launch = adapter.launch(baseURL, sentinel)
                 environment.merge(launch.environment) { _, adapterValue in adapterValue }
                 try FileManager.default.createDirectory(
                     atPath: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
                 )
                 workingDirectory = try CaptureWorkingDirectory(path: directory, id: directoryID)
+                let preparedEnvironment = try adapter.prepare(directory, baseURL)
+                environment.merge(preparedEnvironment) { _, preparedValue in preparedValue }
                 if adapter.harness == .claude {
                     artifactHome = Result {
                         try CaptureArtifactDirectory.Home(canonicalPath: CaptureArtifactDirectory.canonicalHome(home))
@@ -67,9 +70,12 @@ public actor PromptCapture {
                 let command = [executable] + launch.arguments
                 let argv = try CaptureSandbox.wrap(command, port: port, unixSockets: adapter.unixSockets)
                 try Task.checkCancellation()
-                let handle = try launcher.launch(argv: argv, environment: environment, cwd: directory)
+                let handle = try launcher.launch(argv: argv, environment: environment, cwd: directory, stdin: adapter.stdin(baseURL, sentinel))
                 process = handle
-                let requests = await collect(listener: listener, process: handle, sentinel: sentinel, stop: stop)
+                let requests = await collect(
+                    listener: listener, process: handle, sentinel: sentinel,
+                    minimumTools: adapter.minimumTools, stop: stop
+                )
                 let cleanupNotes = try await cleanUp(
                     process: handle, listener: listener, directory: directory, workingDirectory: workingDirectory,
                     adapter: adapter, home: home, artifactHome: artifactHome, sentinel: sentinel
@@ -108,13 +114,14 @@ public actor PromptCapture {
 
     private func collect(
         listener: CaptureListener, process: any CaptureProcessHandle, sentinel: String,
+        minimumTools: Int,
         stop: (stream: AsyncStream<Void>, continuation: AsyncStream<Void>.Continuation)
     ) async -> [CapturedRequest] {
         let reader = Task {
             var requests: [CapturedRequest] = []
             for await request in listener.requests {
                 requests.append(request)
-                if request.body.contains(sentinel), CaptureParser.hasTools(request.body) {
+                if request.body.contains(sentinel), CaptureParser.toolCount(request.body) >= minimumTools {
                     stop.continuation.yield(())
                 }
             }

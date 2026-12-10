@@ -14,6 +14,7 @@ public enum PromptSource: Sendable, Hashable {
     case file(path: String, key: String?)
     case remote(url: URL, cache: String?)
     case capture(path: String)
+    case capturedBase(path: String)
     case none
 }
 
@@ -42,7 +43,7 @@ public struct PromptPart: Sendable, Identifiable, Hashable {
         switch source {
         case .file(let path, let key): identity = path + (key.map { "#" + $0 } ?? "")
         case .remote(let url, _): identity = url.absoluteString
-        case .capture(let path): identity = path
+        case .capture(let path), .capturedBase(let path): identity = path
         case .none: identity = title
         }
         id = "\(harness.rawValue)/\(layer)/\(identity)" + (idSuffix.map { "#" + $0 } ?? "")

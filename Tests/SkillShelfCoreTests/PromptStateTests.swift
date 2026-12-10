@@ -138,7 +138,15 @@ struct PromptStateTests {
 
         #expect(state.captureError[.claude] == nil)
         #expect(state.capturing == nil)
-        #expect(state.parts(for: .claude).first?.version == "2.1.313")
+        if case .loaded(let base) = state.base[.claude] {
+            #expect(base.version == "2.1.313")
+        } else {
+            Issue.record("Expected loaded base state")
+        }
+        let basePart = try #require(state.baseParts(for: .claude).first)
+        #expect(basePart.status == .present)
+        #expect(basePart.version == "2.1.312")
+        #expect(basePart.notes == ["Captured from v2.1.312 (installed: v2.1.313)"])
         let part = try #require(state.captures[.claude]?.first)
         #expect(part.version == "2.1.312")
         guard case .capture(let path) = part.source else {

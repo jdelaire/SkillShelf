@@ -341,4 +341,18 @@ struct CaptureParserTests {
         try f.write("invalid.json", "{}")
         #expect(throws: (any Error).self) { try CaptureRecord.load(f.layout.path("invalid.json")) }
     }
+
+    @Test func mainRequestPrefersHighestToolCountOverSingleToolHelper() {
+        let helper = CapturedRequest(
+            method: "POST", path: "/v1/chat/completions",
+            body: #"{"messages":[{"role":"system","content":"Title"},{"role":"user","content":"S"}],"tools":[{"type":"function","function":{"name":"session_title"}}]}"#,
+            bodyEncoding: nil
+        )
+        let main = CapturedRequest(
+            method: "POST", path: "/v1/chat/completions",
+            body: #"{"messages":[{"role":"system","content":"Real prompt"},{"role":"user","content":"S"}],"tools":[{"type":"function","function":{"name":"read_file"}},{"type":"function","function":{"name":"grep"}}]}"#,
+            bodyEncoding: nil
+        )
+        #expect(CaptureParser.mainRequest([helper, main], sentinel: "S") == .found(1))
+    }
 }

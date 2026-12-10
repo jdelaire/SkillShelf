@@ -82,6 +82,16 @@ final class PromptState {
         captures[harness] = result
     }
 
+    func loadAllCaptures() async {
+        await withTaskGroup(of: Void.self) { group in
+            for harness in HarnessID.allCases {
+                group.addTask { [self] in
+                    await self.loadCaptures(harness)
+                }
+            }
+        }
+    }
+
     func capture(_ harness: HarnessID) async {
         guard capturing == nil else { return }
         guard let adapter = CaptureAdapters.adapter(for: harness) else {
@@ -95,18 +105,66 @@ final class PromptState {
             contentGeneration += 1
         }
         let loaded = await loadBase(harness)
+        var savedPath: String?
         do {
-            _ = try await captureRunner.run(adapter, version: loaded.version)
+            savedPath = try await captureRunner.run(adapter, version: loaded.version)
         } catch {
             captureError[harness] = error.localizedDescription
         }
         await loadCaptures(harness)
+        if let savedPath {
+            if let basePart = baseParts(for: harness).first(where: {
+                if case .capturedBase(let path) = $0.source { return path == savedPath }
+                return false
+            }) {
+                selection = basePart.id
+            } else if let capturePart = (captures[harness] ?? []).first(where: {
+                if case .capture(let path) = $0.source { return path == savedPath }
+                return false
+            }) {
+                selection = capturePart.id
+            }
+        }
+    }
+
+    func baseParts(for harness: HarnessID) -> [PromptPart] {
+        guard case .loaded(let loaded) = base[harness] else { return [] }
+        let hasPresentBase = loaded.parts.contains { $0.status == .present }
+        if hasPresentBase { return loaded.parts }
+        let isTransientError = loaded.parts.contains {
+            if case .unavailable(let reason) = $0.status { return reason.hasPrefix("Could not") }
+            return false
+        }
+        if !isTransientError, let capturedBase = capturedBasePart(for: harness, installedVersion: loaded.version) {
+            return [capturedBase]
+        }
+        return loaded.parts
     }
 
     func parts(for harness: HarnessID) -> [PromptPart] {
-        var parts = instructions[harness] ?? []
-        if case .loaded(let loaded) = base[harness] { parts += loaded.parts }
-        return parts + (captures[harness] ?? [])
+        (instructions[harness] ?? []) + baseParts(for: harness) + (captures[harness] ?? [])
+    }
+
+    private func capturedBasePart(for harness: HarnessID, installedVersion: String?) -> PromptPart? {
+        let validCaptures = (captures[harness] ?? []).filter { !$0.title.hasSuffix("Main request: unknown") }
+        let preferred = validCaptures.first { installedVersion != nil && $0.version == installedVersion }
+            ?? validCaptures.first
+        guard let preferred, case .capture(let path) = preferred.source else { return nil }
+        var notes: [String] = []
+        if let capturedVersion = preferred.version, let installedVersion, capturedVersion != installedVersion {
+            notes.append("Captured from v\(capturedVersion) (installed: v\(installedVersion))")
+        } else {
+            notes.append("Extracted from latest capture")
+        }
+        return PromptPart(
+            harness: harness,
+            layer: .base,
+            title: "Captured system prompt",
+            source: .capturedBase(path: path),
+            status: .present,
+            version: preferred.version ?? installedVersion,
+            notes: notes
+        )
     }
 
     func part(id: PromptPart.ID) -> PromptPart? {

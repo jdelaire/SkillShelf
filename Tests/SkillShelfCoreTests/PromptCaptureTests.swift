@@ -40,16 +40,41 @@ struct PromptCaptureTests {
         #expect((config["model"] as? String)?.hasPrefix("skillshelf/") == true)
     }
 
+    @Test func grokAdapterPreparesIsolatedHomeAndRoutesToLoopback() throws {
+        let f = try Fixture(); defer { f.remove() }
+        let adapter = try #require(CaptureAdapters.adapter(for: .grok))
+        #expect(adapter.minimumTools == 2)
+        #expect(adapter.getResponses["/v1/models"] != nil)
+        let prepared = try adapter.prepare(f.home, "http://127.0.0.1:9")
+        let grokHome = try #require(prepared["GROK_HOME"])
+        let config = try String(contentsOfFile: grokHome + "/config.toml", encoding: .utf8)
+        #expect(config.contains("base_url = \"http://127.0.0.1:9/v1\""))
+        #expect(config.contains("api_key = \"skillshelf-placeholder\""))
+        let launch = adapter.launch("http://127.0.0.1:9", "S")
+        #expect(launch.arguments == ["-p", "--no-auto-update", "-m", "skillshelf-capture", "S"])
+        #expect(launch.environment["GROK_MODELS_BASE_URL"] == "http://127.0.0.1:9/v1")
+        #expect(launch.environment["XAI_API_KEY"] == "skillshelf-placeholder")
+    }
+
+    @Test func museAdapterSuppliesPlaceholderOverStdinAndModelsStub() throws {
+        let adapter = try #require(CaptureAdapters.adapter(for: .muse))
+        #expect(adapter.getResponses["/muse-code/models"] != nil)
+        #expect(adapter.stdin("http://127.0.0.1:9", "S") == "skillshelf-placeholder\n")
+        let launch = adapter.launch("http://127.0.0.1:9", "S")
+        #expect(launch.arguments == [
+            "exec", "--base-url", "http://127.0.0.1:9", "--api-key-stdin", "--no-session-log", "--model", "muse-wonder-1.0", "S"
+        ])
+    }
+
     @Test func unavailableAdaptersExplainWhy() {
-        #expect(CaptureAdapters.adapter(for: .grok) == nil)
-        #expect(CaptureAdapters.unavailableReason(for: .grok) == "Requires real login")
-        #expect(CaptureAdapters.adapter(for: .muse) == nil)
-        #expect(CaptureAdapters.unavailableReason(for: .muse) == "Placeholder key needs --api-key-stdin, not supported yet")
         #expect(CaptureAdapters.adapter(for: .cursor) == nil)
         #expect(CaptureAdapters.unavailableReason(for: .cursor) == "Prompt is assembled on Cursor's servers")
         #expect(CaptureAdapters.adapter(for: .antigravity) == nil)
-        #expect(CaptureAdapters.unavailableReason(for: .antigravity) == "No verified local redirect")
-        #expect(CaptureAdapters.unavailableReason(for: .claude) == nil)
+        #expect(CaptureAdapters.unavailableReason(for: .antigravity) == "Prompt is assembled on Antigravity's servers")
+        for harness in [HarnessID.claude, .codex, .opencode, .grok, .muse] {
+            #expect(CaptureAdapters.adapter(for: harness) != nil)
+            #expect(CaptureAdapters.unavailableReason(for: harness) == nil)
+        }
     }
 
     @Test func claudeCleanupSelectsOnlyUniqueCaptureProjectPaths() throws {

@@ -129,7 +129,9 @@ final class AppModel {
     func startIfNeeded() async {
         guard !hasStarted else { return }
         hasStarted = true
+        async let captures: Void = prompts.loadAllCaptures()
         await refresh()
+        await captures
     }
 
     func handleDidResignActive() {

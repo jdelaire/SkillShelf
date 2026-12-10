@@ -69,11 +69,17 @@ public final class CaptureListener: Sendable {
     private let continuation: AsyncStream<CapturedRequest>.Continuation
     private let limits: CaptureLimits
     private let response: Data
+    private let getResponses: [String: Data]
     private let queue = DispatchQueue(label: "SkillShelf.CaptureListener")
     private let state = Mutex(State())
 
-    public init(format: CaptureFormat, limits: CaptureLimits = .standard) {
+    public init(format: CaptureFormat, limits: CaptureLimits = .standard, getResponses: [String: Data] = [:]) {
         self.limits = limits
+        self.getResponses = getResponses.mapValues { body in
+            var data = Data("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
+            data.append(body)
+            return data
+        }
         let stream = AsyncStream<CapturedRequest>.makeStream()
         requests = stream.stream
         continuation = stream.continuation
@@ -226,9 +232,12 @@ public final class CaptureListener: Sendable {
                 }
                 state.bodyBytes += count
                 if let result {
+                    var reply = response
                     switch result {
-                    case .request(let method, _, _, _) where method != "POST":
-                        break
+                    case .request(let method, let path, _, _) where method != "POST":
+                        if method == "GET", let custom = getResponses[path] {
+                            reply = custom
+                        }
                     case .request(let method, let path, let body, let encoding):
                         if let encoding { state.note("Compressed body (\(encoding)), not decoded") }
                         continuation.yield(CapturedRequest(
@@ -243,7 +252,7 @@ public final class CaptureListener: Sendable {
                     case .malformed:
                         break
                     }
-                    respond(id, state: &state)
+                    respond(id, content: reply, state: &state)
                     return false
                 }
             }
@@ -256,11 +265,11 @@ public final class CaptureListener: Sendable {
         if receive { receiveNext(connection) }
     }
 
-    private func respond(_ id: ObjectIdentifier, state: inout State) {
+    private func respond(_ id: ObjectIdentifier, content: Data? = nil, state: inout State) {
         guard let connection = state.connections[id]?.network else { return }
         state.connections[id]?.responding = true
         state.connections[id]?.parser = nil
-        connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+        connection.send(content: content ?? response, completion: .contentProcessed { _ in connection.cancel() })
     }
 
     private func beginStop(_ state: inout State, error: any Error = CancellationError()) {

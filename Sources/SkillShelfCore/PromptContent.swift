@@ -26,6 +26,8 @@ public enum PromptContent {
                 return try await remoteText(url, cache: cache, fetcher: fetcher)
             case .capture(let path):
                 return .markdown(captureText(try CaptureRecord.load(path)))
+            case .capturedBase(let path):
+                return try capturedBaseText(CaptureRecord.load(path))
             case .none:
                 return .failed("No prompt content available")
             }
@@ -136,6 +138,26 @@ public enum PromptContent {
         }
         visit(messages, path: "")
         return sections.joined(separator: "\n\n")
+    }
+
+    private static func capturedBaseText(_ record: CaptureRecord) -> PromptText {
+        let sentinel = record.notes.first { $0.hasPrefix("sentinel: ") }.map { String($0.dropFirst("sentinel: ".count)) }
+        let main = sentinel.flatMap { $0.isEmpty ? nil : CaptureParser.mainRequest(record.requests, sentinel: $0) } ?? .unknown
+        let index: Int
+        switch main {
+        case .found(let found), .bestGuess(let found):
+            index = found
+        case .unknown:
+            return .failed("Could not locate main request in capture.")
+        }
+        let sections = CaptureParser.sections(record.requests[index].body)
+        let system = sections.system
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !system.isEmpty else {
+            return .failed("No system prompt found in captured request.")
+        }
+        return .markdown(system.joined(separator: "\n\n---\n\n"))
     }
 
     private static func captureText(_ record: CaptureRecord) -> String {

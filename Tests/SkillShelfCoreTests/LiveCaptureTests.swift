@@ -15,7 +15,7 @@ struct LiveCaptureTests {
         let runner = LoginShellRunner()
         let environment = await runner.loginEnvironment()
         let home = environment["HOME"] ?? NSHomeDirectory()
-        for harness in [HarnessID.claude, .codex, .opencode] {
+        for harness in [HarnessID.claude, .codex, .opencode, .grok, .muse] {
             let adapter = try #require(CaptureAdapters.adapter(for: harness))
             let launcher = LiveCaptureLauncher()
             let codexHome = environment["CODEX_HOME"] ?? home + "/.codex"
@@ -24,7 +24,10 @@ struct LiveCaptureTests {
             switch harness {
             case .claude: roots = [home + "/.claude/projects", home + "/.claude/history.jsonl"]
             case .codex: roots = [codexHome + "/sessions", codexHome + "/archived_sessions", codexHome + "/history.jsonl", codexHome + "/session_index.jsonl"]
-            default: roots = [opencodeHome + "/storage/session", opencodeHome + "/storage/message", opencodeHome + "/storage/part"]
+            case .opencode: roots = [opencodeHome + "/storage/session", opencodeHome + "/storage/message", opencodeHome + "/storage/part"]
+            case .grok: roots = [home + "/.grok/sessions"]
+            case .muse: roots = [home + "/.local/share/muse"]
+            default: roots = []
             }
             let snapshot = try LiveSessionSnapshot(roots: roots)
             let startedAt = Int64(Date().timeIntervalSince1970 * 1000)
@@ -81,7 +84,7 @@ struct LiveCaptureTests {
                 #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path + "/tmp").isEmpty)
             }
         }
-        for harness in [HarnessID.grok, .muse] {
+        for harness in [HarnessID.cursor, .antigravity] {
             print("\(harness.rawValue): disabled, \(CaptureAdapters.unavailableReason(for: harness) ?? "Unavailable")")
         }
     }
@@ -136,7 +139,11 @@ private final class LiveCaptureLauncher: CaptureProcessLaunching {
     var handles: [any CaptureProcessHandle] { launches.map(\.handle) }
 
     func launch(argv: [String], environment: [String: String], cwd: String) throws -> any CaptureProcessHandle {
-        let handle = try SpawnLauncher().launch(argv: argv, environment: environment, cwd: cwd)
+        try launch(argv: argv, environment: environment, cwd: cwd, stdin: nil)
+    }
+
+    func launch(argv: [String], environment: [String: String], cwd: String, stdin: String?) throws -> any CaptureProcessHandle {
+        let handle = try SpawnLauncher().launch(argv: argv, environment: environment, cwd: cwd, stdin: stdin)
         let sentinel = argv.first { $0.hasPrefix("SKILLSHELF_CAPTURE_") } ?? ""
         state.withLock { $0.append(Launch(handle: handle, cwd: cwd, sentinel: sentinel)) }
         return handle

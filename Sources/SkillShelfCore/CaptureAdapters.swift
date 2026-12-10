@@ -29,19 +29,31 @@ public struct CaptureAdapter: Sendable {
     public let tool: String
     public let format: CaptureFormat
     public let unixSockets: [String]
+    public let minimumTools: Int
+    public let getResponses: [String: Data]
     public let cleanupPaths: @Sendable (_ home: String, _ cwd: CaptureWorkingDirectory, _ sentinel: String) -> [String]
+    public let prepare: @Sendable (_ cwd: String, _ baseURL: String) throws -> [String: String]
+    public let stdin: @Sendable (_ baseURL: String, _ sentinel: String) -> String?
     public let launch: @Sendable (_ baseURL: String, _ sentinel: String) -> (arguments: [String], environment: [String: String])
 
     public init(
         harness: HarnessID, tool: String, format: CaptureFormat, unixSockets: [String],
+        minimumTools: Int = 1,
+        getResponses: [String: Data] = [:],
         cleanupPaths: @escaping @Sendable (_ home: String, _ cwd: CaptureWorkingDirectory, _ sentinel: String) -> [String] = { _, _, _ in [] },
+        prepare: @escaping @Sendable (_ cwd: String, _ baseURL: String) throws -> [String: String] = { _, _ in [:] },
+        stdin: @escaping @Sendable (_ baseURL: String, _ sentinel: String) -> String? = { _, _ in nil },
         launch: @escaping @Sendable (_ baseURL: String, _ sentinel: String) -> (arguments: [String], environment: [String: String])
     ) {
         self.harness = harness
         self.tool = tool
         self.format = format
         self.unixSockets = unixSockets
+        self.minimumTools = max(1, minimumTools)
+        self.getResponses = getResponses
         self.cleanupPaths = cleanupPaths
+        self.prepare = prepare
+        self.stdin = stdin
         self.launch = launch
     }
 }
@@ -83,7 +95,50 @@ public enum CaptureAdapters {
                 let data = try! JSONSerialization.data(withJSONObject: config, options: [.sortedKeys])
                 return (["run", sentinel], ["OPENCODE_CONFIG_CONTENT": String(decoding: data, as: UTF8.self), "OPENCODE_DB": ":memory:"])
             }
-        case .grok, .muse, .cursor, .antigravity:
+        case .grok:
+            CaptureAdapter(
+                harness: harness, tool: "grok", format: .openAI, unixSockets: [],
+                minimumTools: 2,
+                getResponses: [
+                    "/v1/models": Data(#"{"object":"list","data":[{"id":"grok-4.6","object":"model"}]}"#.utf8)
+                ],
+                prepare: { cwd, baseURL in
+                    let home = URL(fileURLWithPath: cwd, isDirectory: true).appendingPathComponent(".grok-home", isDirectory: true).path
+                    try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                    let config = """
+                    [models]
+                    default = "skillshelf-capture"
+
+                    [model.skillshelf-capture]
+                    model = "grok-4.6"
+                    base_url = "\(baseURL)/v1"
+                    api_key = "\(placeholder)"
+                    api_backend = "chat_completions"
+                    context_window = 128000
+                    """
+                    try Data(config.utf8).write(to: URL(fileURLWithPath: home + "/config.toml"), options: .atomic)
+                    return ["GROK_HOME": home]
+                }
+            ) { baseURL, sentinel in
+                (
+                    ["-p", "--no-auto-update", "-m", "skillshelf-capture", sentinel],
+                    ["GROK_MODELS_BASE_URL": baseURL + "/v1", "XAI_API_KEY": placeholder]
+                )
+            }
+        case .muse:
+            CaptureAdapter(
+                harness: harness, tool: "muse", format: .openAI, unixSockets: [],
+                getResponses: [
+                    "/muse-code/models": Data(#"{"data":[{"id":"muse-wonder-1.0"}]}"#.utf8)
+                ],
+                stdin: { _, _ in placeholder + "\n" }
+            ) { baseURL, sentinel in
+                (
+                    ["exec", "--base-url", baseURL, "--api-key-stdin", "--no-session-log", "--model", "muse-wonder-1.0", sentinel],
+                    [:]
+                )
+            }
+        case .cursor, .antigravity:
             nil
         }
     }
@@ -94,11 +149,9 @@ public enum CaptureAdapters {
 
     public static func unavailableReason(for harness: HarnessID) -> String? {
         switch harness {
-        case .grok: "Requires real login"
-        case .muse: "Placeholder key needs --api-key-stdin, not supported yet"
         case .cursor: "Prompt is assembled on Cursor's servers"
-        case .antigravity: "No verified local redirect"
-        case .claude, .codex, .opencode: nil
+        case .antigravity: "Prompt is assembled on Antigravity's servers"
+        case .claude, .codex, .opencode, .grok, .muse: nil
         }
     }
 }
