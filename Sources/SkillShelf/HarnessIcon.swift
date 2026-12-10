@@ -3,14 +3,17 @@ import SkillShelfCore
 import SwiftUI
 
 struct HarnessIcon: View {
+    @Environment(\.colorScheme) private var colorScheme
     let harness: HarnessID
 
     var body: some View {
-        if let image = HarnessIcons.shared.image(for: harness) {
+        if let image = HarnessIcons.shared.image(for: harness, dark: colorScheme == .dark) {
             Image(nsImage: image)
+                .renderingMode(.original)
                 .resizable()
                 .interpolation(.high)
-                .frame(width: 18, height: 18)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 17, height: 17)
         } else {
             Image(systemName: "terminal")
         }
@@ -20,26 +23,28 @@ struct HarnessIcon: View {
 @MainActor
 final class HarnessIcons {
     static let shared = HarnessIcons()
-    private var cache: [HarnessID: NSImage?] = [:]
+    private var cache: [String: NSImage] = [:]
 
-    func image(for harness: HarnessID) -> NSImage? {
-        if let cached = cache[harness] { return cached }
-        let image = Self.bundleIDs(harness)
-            .lazy
-            .compactMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
-            .first
-            .map { NSWorkspace.shared.icon(forFile: $0.path) }
-        cache[harness] = image
+    func image(for harness: HarnessID, dark: Bool) -> NSImage? {
+        let name = Self.resourceName(for: harness, dark: dark)
+        if let cached = cache[name] { return cached }
+        guard let url = Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "HarnessIcons"),
+              let image = NSImage(contentsOf: url)
+        else { return nil }
+        cache[name] = image
         return image
     }
 
-    private static func bundleIDs(_ harness: HarnessID) -> [String] {
+    private static func resourceName(for harness: HarnessID, dark: Bool) -> String {
+        let suffix = dark ? "dark" : "light"
         switch harness {
-        case .claude: ["com.anthropic.claudefordesktop"]
-        case .codex: ["com.openai.codex", "com.openai.chat"]
-        case .cursor: ["com.todesktop.230313mzl4w4u92"]
-        case .antigravity: ["com.google.antigravity"]
-        case .opencode, .grok, .muse: []
+        case .claude: return "claude"
+        case .codex: return "codex-\(suffix)"
+        case .cursor: return "cursor-\(suffix)"
+        case .opencode: return "opencode-\(suffix)"
+        case .grok: return "grok-\(suffix)"
+        case .antigravity: return "antigravity"
+        case .muse: return "muse"
         }
     }
 }

@@ -16,6 +16,9 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
 /usr/bin/install -m 0644 Resources/SkillShelf-Info.plist "$app/Contents/Info.plist"
 /usr/bin/install -m 0755 "$bin_dir/SkillShelf" "$app/Contents/MacOS/SkillShelf"
+resource_bundle="$bin_dir/SkillShelf_SkillShelf.bundle"
+[[ -d "$resource_bundle" ]] || { print -u2 -- "Resource bundle not found at $resource_bundle"; exit 1; }
+/usr/bin/ditto "$resource_bundle" "$app/Contents/Resources/SkillShelf_SkillShelf.bundle"
 xcrun actool "$repository_root/Resources/SkillShelf.icon" --compile "$app/Contents/Resources" \
   --platform macosx --minimum-deployment-target 15.0 --app-icon SkillShelf \
   --output-partial-info-plist "$repository_root/.build/icon-info.plist" --target-device mac >/dev/null

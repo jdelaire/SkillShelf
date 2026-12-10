@@ -22,6 +22,7 @@ let package = Package(
                 .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "MarkdownUI", package: "swift-markdown-ui"),
             ],
+            resources: [.copy("Resources/HarnessIcons")],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
         .testTarget(name: "SkillShelfCoreTests", dependencies: ["SkillShelfCore", "SkillShelf", "SandboxProbe"]),
