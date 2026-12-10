@@ -129,21 +129,21 @@ import Testing
         #expect(keepPlan.externalCount == 1)
         #expect(keepPlan.moves.map(\.entry.folderName) == ["alpha", "beta"])
         for item in keepPlan.moves {
-            guard case .move(_, _, let replaceWithLink, _) = item.action else { Issue.record("expected move"); return }
+            guard case .move(_, _, let replaceWithLink, _, _) = item.action else { Issue.record("expected move"); return }
             #expect(replaceWithLink)
         }
 
         let cleanPlan = OrganizePlanner.plan(in: snapshot, layout: fixture.layout, keepRedundantLinks: false)
         let cleanAlpha = try #require(cleanPlan.moves.first { $0.entry.folderName == "alpha" })
         let cleanBeta = try #require(cleanPlan.moves.first { $0.entry.folderName == "beta" })
-        if case .move(_, _, let alphaLink, _) = cleanAlpha.action { #expect(alphaLink) }
-        if case .move(_, _, let betaLink, let retarget) = cleanBeta.action {
+        if case .move(_, _, let alphaLink, _, _) = cleanAlpha.action { #expect(alphaLink) }
+        if case .move(_, _, let betaLink, _, let retarget) = cleanBeta.action {
             #expect(!betaLink)
             #expect(retarget.map(\.path) == [fixture.layout.path(".cursor/skills/beta")])
         }
 
         let outcome = try Mutator.preflightAndOrganize(keepPlan, layout: fixture.layout)
-        #expect(outcome == OrganizeOutcome(moved: 2, linked: 2, retargeted: 1))
+        #expect(outcome == OrganizeOutcome(moved: 2, trashedDuplicates: 0, linked: 2, retargeted: 1))
         #expect(Paths.canonical(fixture.layout.path(".claude/skills/alpha")) == fixture.layout.path(".agents/skills/alpha"))
         #expect(Paths.canonical(fixture.layout.path(".codex/skills/beta")) == fixture.layout.path(".agents/skills/beta"))
         #expect(Paths.canonical(fixture.layout.path(".cursor/skills/beta")) == fixture.layout.path(".agents/skills/beta"))
@@ -151,22 +151,55 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: fixture.layout.path("Developer/skills/external/SKILL.md")))
     }
 
-    @Test func skipsBatchAndDestinationConflictsAndPreflightsAtomically() throws {
-        let fixture = try Fixture(installed: [.claude, .codex])
+    @Test func resolvesIdenticalAndDivergedConflictsPreferringNewestAndRespectingOverrides() throws {
+        let fixture = try Fixture(installed: [.claude, .codex, .cursor])
         defer { fixture.remove() }
-        try fixture.skill(".claude/skills/clash")
-        try fixture.skill(".codex/skills/clash")
-        try fixture.skill(".agents/skills/taken")
-        try fixture.skill(".claude/skills/taken")
-        try fixture.skill(".claude/skills/solo")
+        try fixture.skill(".codex/skills/same")
+        try fixture.skill(".cursor/skills/same")
+        try fixture.link(".claude/skills/same", to: "../../.codex/skills/same")
+
+        try fixture.write(".agents/skills/diverged/SKILL.md", "---\nname: diverged\n---\nold version\n")
+        try fixture.write(".claude/skills/diverged/SKILL.md", "---\nname: diverged\n---\nnew version\n")
+        let oldDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let newDate = Date(timeIntervalSince1970: 1_750_000_000)
+        try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: fixture.layout.path(".agents/skills/diverged/SKILL.md"))
+        try FileManager.default.setAttributes([.modificationDate: newDate], ofItemAtPath: fixture.layout.path(".claude/skills/diverged/SKILL.md"))
+
+        try fixture.write(".agents/skills/not-a-skill", "plain file")
+        try fixture.skill(".claude/skills/not-a-skill")
 
         let snapshot = fixture.snapshot()
         let plan = OrganizePlanner.plan(in: snapshot, layout: fixture.layout, keepRedundantLinks: true)
 
-        #expect(plan.moves.map(\.entry.folderName) == ["solo"])
-        #expect(Set(plan.skipped.map(\.entry.folderName)) == ["clash", "taken"])
+        let sameConflict = try #require(plan.conflicts.first { $0.name == "same" })
+        #expect(sameConflict.allIdentical)
+        let divergedConflict = try #require(plan.conflicts.first { $0.name == "diverged" })
+        #expect(!divergedConflict.allIdentical)
+        #expect(plan.selectedResolutions["diverged"] == fixture.layout.path(".claude/skills/diverged"))
+        #expect(plan.skipped.map(\.entry.folderName) == ["not-a-skill"])
 
+        let skipDiverged = OrganizePlanner.plan(in: snapshot, layout: fixture.layout, keepRedundantLinks: true, resolutions: ["diverged": nil])
+        #expect(skipDiverged.selectedResolutions["diverged"] == nil)
+        #expect(skipDiverged.moves.map(\.entry.folderName) == ["same"])
+
+        let outcome = try Mutator.preflightAndOrganize(plan, layout: fixture.layout)
+        #expect(outcome == OrganizeOutcome(moved: 2, trashedDuplicates: 2, linked: 3, retargeted: 1))
+        let keptText = try String(contentsOfFile: fixture.layout.path(".agents/skills/diverged/SKILL.md"), encoding: .utf8)
+        #expect(keptText.contains("new version"))
+        #expect(Paths.canonical(fixture.layout.path(".claude/skills/diverged")) == fixture.layout.path(".agents/skills/diverged"))
+        #expect(Paths.canonical(fixture.layout.path(".claude/skills/same")) == fixture.layout.path(".agents/skills/same"))
+        #expect(Paths.canonical(fixture.layout.path(".codex/skills/same")) == fixture.layout.path(".agents/skills/same"))
+        #expect(Paths.canonical(fixture.layout.path(".cursor/skills/same")) == fixture.layout.path(".agents/skills/same"))
+    }
+
+    @Test func preflightsAtomicallyWhenDestinationAppears() throws {
+        let fixture = try Fixture(installed: [.claude, .codex])
+        defer { fixture.remove() }
+        try fixture.skill(".claude/skills/solo")
+        let snapshot = fixture.snapshot()
+        let plan = OrganizePlanner.plan(in: snapshot, layout: fixture.layout, keepRedundantLinks: true)
         try fixture.skill(".agents/skills/solo")
+
         #expect(throws: MutationError.self) {
             _ = try Mutator.preflightAndOrganize(plan, layout: fixture.layout)
         }

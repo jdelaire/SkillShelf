@@ -3,11 +3,13 @@ import Foundation
 
 public struct OrganizeOutcome: Sendable, Equatable {
     public let moved: Int
+    public let trashedDuplicates: Int
     public let linked: Int
     public let retargeted: Int
 
-    public init(moved: Int, linked: Int, retargeted: Int) {
+    public init(moved: Int, trashedDuplicates: Int = 0, linked: Int, retargeted: Int) {
         self.moved = moved
+        self.trashedDuplicates = trashedDuplicates
         self.linked = linked
         self.retargeted = retargeted
     }
@@ -63,58 +65,129 @@ public actor Mutator {
 
     static func preflightAndOrganize(_ plan: OrganizePlan, layout: Layout) throws -> OrganizeOutcome {
         let files = FileManager.default
-        let moves = plan.items.compactMap { item -> (source: PathExpectation, destination: String, replaceWithLink: Bool, retargetLinks: [PathExpectation])? in
-            guard case .move(let source, let destination, let replaceWithLink, let retargetLinks) = item.action else {
-                return nil
+        let operations = plan.items.compactMap { item -> OrganizeItem.Action? in
+            switch item.action {
+            case .move, .deduplicate: item.action
+            case .skip: nil
             }
-            return (source, destination, replaceWithLink, retargetLinks)
         }
         var seenDestinations = Set<String>()
-        for move in moves {
-            guard seenDestinations.insert(move.destination).inserted else {
-                throw MutationError.changed(move.destination)
-            }
-            try Self.verify(move.source)
-            guard files.fileExists(atPath: move.source.path + "/SKILL.md") else {
-                throw MutationError.changed(move.source.path)
-            }
-            if (try? files.attributesOfItem(atPath: move.destination)) != nil {
-                throw MutationError.changed(move.destination)
-            }
-            for link in move.retargetLinks {
-                try Self.verify(link)
+        for operation in operations {
+            switch operation {
+            case .move(let source, let destination, _, let duplicates, let retargetLinks):
+                guard seenDestinations.insert(destination).inserted else {
+                    throw MutationError.changed(destination)
+                }
+                try Self.verify(source)
+                guard files.fileExists(atPath: source.path + "/SKILL.md") else {
+                    throw MutationError.changed(source.path)
+                }
+                let replacingDestination = duplicates.contains { $0.expectation.path == destination }
+                if !replacingDestination && (try? files.attributesOfItem(atPath: destination)) != nil {
+                    throw MutationError.changed(destination)
+                }
+                for duplicate in duplicates {
+                    try Self.verify(duplicate.expectation)
+                }
+                for link in retargetLinks {
+                    try Self.verify(link)
+                }
+            case .deduplicate(let keeper, let duplicates, let retargetLinks):
+                try Self.verify(keeper)
+                guard files.fileExists(atPath: keeper.path + "/SKILL.md") else {
+                    throw MutationError.changed(keeper.path)
+                }
+                for duplicate in duplicates {
+                    try Self.verify(duplicate.expectation)
+                }
+                for link in retargetLinks {
+                    try Self.verify(link)
+                }
+            case .skip:
+                break
             }
         }
-        guard !moves.isEmpty else { return OrganizeOutcome(moved: 0, linked: 0, retargeted: 0) }
+        guard !operations.isEmpty else {
+            return OrganizeOutcome(moved: 0, trashedDuplicates: 0, linked: 0, retargeted: 0)
+        }
         try files.createDirectory(atPath: layout.agentsSkills, withIntermediateDirectories: true)
+        var movedCount = 0
+        var trashedCount = 0
         var linkedCount = 0
         var retargetedCount = 0
-        for move in moves {
-            try files.moveItem(atPath: move.source.path, toPath: move.destination)
-            guard let canonicalDest = Paths.canonical(move.destination) else {
-                throw MutationError.changed(move.destination)
-            }
-            if move.replaceWithLink {
-                let parent = (move.source.path as NSString).deletingLastPathComponent
-                let relative = Paths.relative(from: PushPlanner.physical(parent), to: canonicalDest)
-                try files.createSymbolicLink(atPath: move.source.path, withDestinationPath: relative)
-                guard Paths.canonical(move.source.path) == canonicalDest else {
-                    try? files.removeItem(atPath: move.source.path)
-                    throw MutationError.changed(move.source.path)
+
+        for operation in operations {
+            switch operation {
+            case .move(let source, let destination, let replaceSourceWithLink, let duplicates, let retargetLinks):
+                let destDuplicates = duplicates.filter { $0.expectation.path == destination }
+                let otherDuplicates = duplicates.filter { $0.expectation.path != destination }
+                for duplicate in destDuplicates {
+                    try files.trashItem(at: URL(fileURLWithPath: duplicate.expectation.path), resultingItemURL: nil)
+                    trashedCount += 1
                 }
-                linkedCount += 1
-            }
-            for link in move.retargetLinks {
-                let parent = (link.path as NSString).deletingLastPathComponent
-                let relative = Paths.relative(from: PushPlanner.physical(parent), to: canonicalDest)
-                try replaceSymlinkAtomically(at: link.path, destination: relative)
-                guard Paths.canonical(link.path) == canonicalDest else {
-                    throw MutationError.changed(link.path)
+                try files.moveItem(atPath: source.path, toPath: destination)
+                movedCount += 1
+                guard let canonicalDest = Paths.canonical(destination) else {
+                    throw MutationError.changed(destination)
                 }
-                retargetedCount += 1
+                if replaceSourceWithLink {
+                    try createRelativeSymlink(at: source.path, to: canonicalDest)
+                    linkedCount += 1
+                }
+                for duplicate in otherDuplicates {
+                    try files.trashItem(at: URL(fileURLWithPath: duplicate.expectation.path), resultingItemURL: nil)
+                    trashedCount += 1
+                    if duplicate.replaceWithLink {
+                        try createRelativeSymlink(at: duplicate.expectation.path, to: canonicalDest)
+                        linkedCount += 1
+                    }
+                }
+                for link in retargetLinks {
+                    let parent = (link.path as NSString).deletingLastPathComponent
+                    let relative = Paths.relative(from: PushPlanner.physical(parent), to: canonicalDest)
+                    try replaceSymlinkAtomically(at: link.path, destination: relative)
+                    guard Paths.canonical(link.path) == canonicalDest else {
+                        throw MutationError.changed(link.path)
+                    }
+                    retargetedCount += 1
+                }
+            case .deduplicate(let keeper, let duplicates, let retargetLinks):
+                guard let canonicalDest = Paths.canonical(keeper.path) else {
+                    throw MutationError.changed(keeper.path)
+                }
+                for duplicate in duplicates {
+                    try files.trashItem(at: URL(fileURLWithPath: duplicate.expectation.path), resultingItemURL: nil)
+                    trashedCount += 1
+                    if duplicate.replaceWithLink {
+                        try createRelativeSymlink(at: duplicate.expectation.path, to: canonicalDest)
+                        linkedCount += 1
+                    }
+                }
+                for link in retargetLinks {
+                    let parent = (link.path as NSString).deletingLastPathComponent
+                    let relative = Paths.relative(from: PushPlanner.physical(parent), to: canonicalDest)
+                    try replaceSymlinkAtomically(at: link.path, destination: relative)
+                    guard Paths.canonical(link.path) == canonicalDest else {
+                        throw MutationError.changed(link.path)
+                    }
+                    retargetedCount += 1
+                }
+            case .skip:
+                break
             }
         }
-        return OrganizeOutcome(moved: moves.count, linked: linkedCount, retargeted: retargetedCount)
+        return OrganizeOutcome(moved: movedCount, trashedDuplicates: trashedCount, linked: linkedCount, retargeted: retargetedCount)
+    }
+
+    private static func createRelativeSymlink(at path: String, to canonicalDest: String) throws {
+        let files = FileManager.default
+        let parent = (path as NSString).deletingLastPathComponent
+        let relative = Paths.relative(from: PushPlanner.physical(parent), to: canonicalDest)
+        try files.createSymbolicLink(atPath: path, withDestinationPath: relative)
+        guard Paths.canonical(path) == canonicalDest else {
+            try? files.removeItem(atPath: path)
+            throw MutationError.changed(path)
+        }
     }
 
     private static func replaceSymlinkAtomically(at path: String, destination: String) throws {

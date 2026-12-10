@@ -139,53 +139,22 @@ struct OrganizeSheet: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            if plan.items.isEmpty {
+            if plan.items.isEmpty && plan.conflicts.isEmpty {
                 Label("Everything eligible is already organized.", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green)
                     .padding(.vertical, 8)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(plan.moves) { item in
-                            if case .move(let source, let destination, let replaceWithLink, let retargetLinks) = item.action {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(item.entry.name).fontWeight(.medium)
-                                    Text("\(model.layout.display(source.path)) → \(model.layout.display(destination))")
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(.secondary)
-                                    let details = [
-                                        replaceWithLink ? "symlink left at \(model.layout.display(source.path))" : nil,
-                                        retargetLinks.isEmpty ? nil : "retargets \(retargetLinks.count) existing link\(retargetLinks.count == 1 ? "" : "s")",
-                                    ].compactMap { $0 }.joined(separator: " · ")
-                                    if !details.isEmpty {
-                                        Text(details)
-                                            .font(.caption)
-                                            .foregroundStyle(.blue)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(8)
-                                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
-                            }
+                    VStack(alignment: .leading, spacing: 12) {
+                        if !plan.conflicts.isEmpty {
+                            conflictSection(plan)
                         }
-                        ForEach(plan.skipped) { item in
-                            if case .skip(let reason) = item.action {
-                                Label {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.entry.name).fontWeight(.medium)
-                                        Text(reason).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                } icon: {
-                                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(8)
-                                .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
-                            }
+                        if !plan.moves.isEmpty || !plan.skipped.isEmpty {
+                            actionsSection(plan)
                         }
                     }
                 }
-                .frame(maxHeight: 320)
+                .frame(maxHeight: 380)
             }
             if let summary = footnote(plan) {
                 Text(summary)
@@ -204,7 +173,57 @@ struct OrganizeSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 640)
+        .frame(width: 680)
+    }
+
+    @ViewBuilder
+    private func conflictSection(_ plan: OrganizePlan) -> some View {
+        let identical = plan.conflicts.filter(\.allIdentical).count
+        let diverged = plan.conflicts.count - identical
+        let headerParts = [
+            "\(plan.conflicts.count) conflict\(plan.conflicts.count == 1 ? "" : "s")",
+            identical > 0 ? "\(identical) identical" : nil,
+            diverged > 0 ? "\(diverged) different" : nil,
+        ].compactMap { $0 }.joined(separator: " · ")
+
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Conflicts (\(headerParts))")
+                .font(.headline)
+            ForEach(plan.conflicts) { conflict in
+                OrganizeConflictRow(
+                    conflict: conflict,
+                    selectedPath: plan.selectedResolutions[conflict.name]
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func actionsSection(_ plan: OrganizePlan) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !plan.conflicts.isEmpty {
+                Text("Planned changes")
+                    .font(.headline)
+            }
+            ForEach(plan.moves) { item in
+                OrganizeActionRow(item: item)
+            }
+            ForEach(plan.skipped) { item in
+                if case .skip(let reason) = item.action {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.entry.name).fontWeight(.medium)
+                            Text(reason).font(.caption).foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+        }
     }
 
     private func actionTitle(_ plan: OrganizePlan) -> String {
@@ -215,6 +234,10 @@ struct OrganizeSheet: View {
 
     private func footnote(_ plan: OrganizePlan) -> String? {
         var parts: [String] = []
+        if plan.trashedDuplicateCount > 0 {
+            let n = plan.trashedDuplicateCount
+            parts.append("\(n) duplicate folder\(n == 1 ? "" : "s") moved to Trash")
+        }
         if plan.alreadyOrganizedCount > 0 {
             parts.append("\(plan.alreadyOrganizedCount) already in ~/.agents/skills")
         }
@@ -222,5 +245,113 @@ struct OrganizeSheet: View {
             parts.append("\(plan.externalCount) external folder\(plan.externalCount == 1 ? "" : "s") left in place")
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+private struct OrganizeConflictRow: View {
+    @Environment(AppModel.self) private var model
+    let conflict: OrganizeConflict
+    let selectedPath: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(conflict.name).fontWeight(.medium)
+                Text(conflict.allIdentical ? "Identical copies" : "Different versions")
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background((conflict.allIdentical ? Color.green : Color.orange).opacity(0.2), in: Capsule())
+                    .foregroundStyle(conflict.allIdentical ? .green : .orange)
+                Spacer()
+                Picker("", selection: Binding(
+                    get: { selectedPath ?? "" },
+                    set: { model.setOrganizeResolution(name: conflict.name, path: $0.isEmpty ? nil : $0) }
+                )) {
+                    Text("Skip").tag("")
+                    ForEach(conflict.candidates) { candidate in
+                        Text(optionLabel(candidate)).tag(candidate.path)
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 320)
+            }
+            if !conflict.allIdentical {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(conflict.candidates) { candidate in
+                        HStack(spacing: 8) {
+                            Text(model.layout.display(candidate.path))
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                            Text("\(candidate.fileCount) file\(candidate.fileCount == 1 ? "" : "s") · \(candidate.modified.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                            Spacer()
+                            Button("Open") { model.openSkillFile(candidate.entry) }
+                                .buttonStyle(.borderless)
+                                .font(.caption)
+                            Button("Reveal") { model.reveal(candidate.entry) }
+                                .buttonStyle(.borderless)
+                                .font(.caption)
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background((conflict.allIdentical ? Color.green : Color.orange).opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func optionLabel(_ candidate: OrganizeConflictCandidate) -> String {
+        let dir = model.layout.display((candidate.path as NSString).deletingLastPathComponent)
+        let newest = !conflict.allIdentical && conflict.candidates.first?.path == candidate.path ? " · newest" : ""
+        return "Keep \(dir)\(newest) (trash \(conflict.candidates.count - 1))"
+    }
+}
+
+private struct OrganizeActionRow: View {
+    @Environment(AppModel.self) private var model
+    let item: OrganizeItem
+
+    var body: some View {
+        switch item.action {
+        case .move(let source, let destination, let replaceWithLink, let duplicates, let retargetLinks):
+            let linksCreated = (replaceWithLink ? 1 : 0) + duplicates.filter(\.replaceWithLink).count
+            let details = [
+                duplicates.isEmpty ? nil : "trashes \(duplicates.count) duplicate\(duplicates.count == 1 ? "" : "s")",
+                linksCreated == 0 ? nil : "creates \(linksCreated) link\(linksCreated == 1 ? "" : "s")",
+                retargetLinks.isEmpty ? nil : "retargets \(retargetLinks.count) existing link\(retargetLinks.count == 1 ? "" : "s")",
+            ].compactMap { $0 }.joined(separator: " · ")
+            row(title: item.entry.name, pathLine: "\(model.layout.display(source.path)) → \(model.layout.display(destination))", details: details)
+        case .deduplicate(let keeper, let duplicates, let retargetLinks):
+            let linksCreated = duplicates.filter(\.replaceWithLink).count
+            let details = [
+                "trashes \(duplicates.count) duplicate\(duplicates.count == 1 ? "" : "s")",
+                linksCreated == 0 ? nil : "creates \(linksCreated) link\(linksCreated == 1 ? "" : "s")",
+                retargetLinks.isEmpty ? nil : "retargets \(retargetLinks.count) existing link\(retargetLinks.count == 1 ? "" : "s")",
+            ].compactMap { $0 }.joined(separator: " · ")
+            row(title: item.entry.name, pathLine: "Keep \(model.layout.display(keeper.path))", details: details)
+        case .skip:
+            EmptyView()
+        }
+    }
+
+    private func row(title: String, pathLine: String, details: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).fontWeight(.medium)
+            Text(pathLine)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+            if !details.isEmpty {
+                Text(details)
+                    .font(.caption)
+                    .foregroundStyle(.blue)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
     }
 }

@@ -25,6 +25,7 @@ struct OrganizeRequest: Identifiable {
     let id: String
     let targetEntry: SkillEntry?
     let keepRedundantLinks: Bool
+    let resolutions: [String: String?]
     let plan: OrganizePlan
 }
 
@@ -178,13 +179,21 @@ final class AppModel {
                 organizeRequest = snapshot.entry(id: target.id).map {
                     OrganizeRequest(
                         id: request.id, targetEntry: $0, keepRedundantLinks: request.keepRedundantLinks,
-                        plan: OrganizePlanner.plan(in: snapshot, layout: layout, entries: [$0], keepRedundantLinks: request.keepRedundantLinks)
+                        resolutions: request.resolutions,
+                        plan: OrganizePlanner.plan(
+                            in: snapshot, layout: layout, entries: [$0],
+                            keepRedundantLinks: request.keepRedundantLinks, resolutions: request.resolutions
+                        )
                     )
                 }
             } else {
                 organizeRequest = OrganizeRequest(
                     id: request.id, targetEntry: nil, keepRedundantLinks: request.keepRedundantLinks,
-                    plan: OrganizePlanner.plan(in: snapshot, layout: layout, keepRedundantLinks: request.keepRedundantLinks)
+                    resolutions: request.resolutions,
+                    plan: OrganizePlanner.plan(
+                        in: snapshot, layout: layout,
+                        keepRedundantLinks: request.keepRedundantLinks, resolutions: request.resolutions
+                    )
                 )
             }
         }
@@ -205,16 +214,36 @@ final class AppModel {
         let entries = entry.map { [$0] }
         let plan = OrganizePlanner.plan(in: snapshot, layout: layout, entries: entries, keepRedundantLinks: keepRedundantLinks)
         organizeRequest = OrganizeRequest(
-            id: entry?.id ?? "all", targetEntry: entry, keepRedundantLinks: keepRedundantLinks, plan: plan
+            id: entry?.id ?? "all", targetEntry: entry, keepRedundantLinks: keepRedundantLinks,
+            resolutions: [:], plan: plan
         )
     }
 
     func updateOrganize(keepRedundantLinks: Bool) {
         guard let request = organizeRequest else { return }
         let entries = request.targetEntry.map { [$0] }
-        let plan = OrganizePlanner.plan(in: snapshot, layout: layout, entries: entries, keepRedundantLinks: keepRedundantLinks)
+        let plan = OrganizePlanner.plan(
+            in: snapshot, layout: layout, entries: entries,
+            keepRedundantLinks: keepRedundantLinks, resolutions: request.resolutions
+        )
         organizeRequest = OrganizeRequest(
-            id: request.id, targetEntry: request.targetEntry, keepRedundantLinks: keepRedundantLinks, plan: plan
+            id: request.id, targetEntry: request.targetEntry, keepRedundantLinks: keepRedundantLinks,
+            resolutions: request.resolutions, plan: plan
+        )
+    }
+
+    func setOrganizeResolution(name: String, path: String?) {
+        guard let request = organizeRequest else { return }
+        var resolutions = request.resolutions
+        resolutions[name] = path
+        let entries = request.targetEntry.map { [$0] }
+        let plan = OrganizePlanner.plan(
+            in: snapshot, layout: layout, entries: entries,
+            keepRedundantLinks: request.keepRedundantLinks, resolutions: resolutions
+        )
+        organizeRequest = OrganizeRequest(
+            id: request.id, targetEntry: request.targetEntry, keepRedundantLinks: request.keepRedundantLinks,
+            resolutions: resolutions, plan: plan
         )
     }
 
@@ -224,10 +253,12 @@ final class AppModel {
         do {
             let outcome = try await mutator.perform(plan)
             organizeRequest = nil
-            var parts = ["Moved \(outcome.moved) skill\(outcome.moved == 1 ? "" : "s") to ~/.agents/skills"]
+            var parts: [String] = []
+            if outcome.moved > 0 { parts.append("Moved \(outcome.moved) skill\(outcome.moved == 1 ? "" : "s") to ~/.agents/skills") }
+            if outcome.trashedDuplicates > 0 { parts.append("trashed \(outcome.trashedDuplicates) duplicate\(outcome.trashedDuplicates == 1 ? "" : "s")") }
             if outcome.linked > 0 { parts.append("created \(outcome.linked) link\(outcome.linked == 1 ? "" : "s")") }
             if outcome.retargeted > 0 { parts.append("retargeted \(outcome.retargeted) link\(outcome.retargeted == 1 ? "" : "s")") }
-            message = parts.joined(separator: ", ") + "."
+            message = (parts.isEmpty ? "Nothing changed" : parts.joined(separator: ", ")) + "."
         } catch {
             errorMessage = error.localizedDescription
         }
