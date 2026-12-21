@@ -209,6 +209,7 @@ public struct Snapshot: Sendable {
     public let prompts: [HarnessID: [PromptPart]]
     public let installations: [HarnessID: HarnessInstallation]
     public let isPartial: Bool
+    let contentFingerprints: [String: String]
 
     public init(
         generation: Int,
@@ -219,8 +220,10 @@ public struct Snapshot: Sendable {
         pendingVisibility: Set<HarnessID> = [],
         prompts: [HarnessID: [PromptPart]] = [:],
         installations: [HarnessID: HarnessInstallation] = [:],
-        isPartial: Bool = false
+        isPartial: Bool = false,
+        contentFingerprints: [String: String] = [:]
     ) {
+        self.contentFingerprints = contentFingerprints
         self.generation = generation
         self.entries = entries
         requiredLinks = Self.requiredLinks(in: entries)

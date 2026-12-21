@@ -19,6 +19,8 @@ struct SkillDetail: View {
                             Label("Duplicate reviewed", systemImage: "checkmark.circle")
                         } else if model.warningEntryIDs.contains(row.id) {
                             Label("Review duplicate locations…", systemImage: "exclamationmark.triangle")
+                        } else if model.duplicateGroups.contains(where: { $0.matchingContent && $0.entries.contains(entry) }) {
+                            Label("View matching copies…", systemImage: "checkmark.seal")
                         } else {
                             Label("View shared paths…", systemImage: "link")
                         }

@@ -32,6 +32,9 @@ struct DuplicateReviewTests {
         try FileManager.default.removeItem(atPath: f.layout.path(".codex/skills/demo"))
         try f.skill(".codex/skills/demo")
         model.snapshot = f.snapshot()
+        #expect(model.warnings.isEmpty)
+        try f.write(".codex/skills/demo/extra.md", "Another version")
+        model.snapshot = f.snapshot()
         #expect(model.warnings.count == 1)
         try FileManager.default.removeItem(atPath: f.layout.path(".codex/skills/demo"))
         try f.link(".codex/skills/demo", to: "../../missing")
@@ -40,7 +43,7 @@ struct DuplicateReviewTests {
         #expect(!broken.sameTarget)
     }
 
-    @Test func addedPluginCopyWarns() throws {
+    @Test func pluginCopyWarnsOnlyWhenContentDiffers() throws {
         let f = try Fixture(installed: [.claude])
         defer { f.remove() }
         try f.skill("Developer/skills/demo")
@@ -49,12 +52,16 @@ struct DuplicateReviewTests {
         model.sidebar = .harness(.claude)
         model.snapshot = f.snapshot()
         #expect(model.warnings.isEmpty)
-        try f.skill("plugins/x/skills/demo")
+        try f.write("plugins/x/skills/demo/SKILL.md", "---\ndescription: About demo\nname: demo\n---\nBody\n")
         let ref = PluginRef(owner: .claude, id: "x@y", removable: true)
         let plugin = Root(path: f.layout.path("plugins/x/skills"), kind: .plugin, plugin: ref)
         model.snapshot = f.snapshot(.init(claudePluginRoots: [plugin]))
+        #expect(model.warnings.isEmpty)
+        #expect(model.duplicateGroups.first?.matchingContent == true)
+        try f.write("plugins/x/skills/demo/SKILL.md", "---\ndescription: About demo\nname: demo\n---\nNewer body\n")
+        model.snapshot = f.snapshot(.init(claudePluginRoots: [plugin]))
         let group = try #require(model.warnings.first)
-        #expect(!group.sameTarget)
+        #expect(group.isConflict)
     }
 
     @Test func manualReviewIsReversibleAndScopedToExactLocations() throws {
@@ -76,8 +83,15 @@ struct DuplicateReviewTests {
         reopened.sidebar = .harness(.codex)
         reopened.snapshot = f.snapshot()
         #expect(reopened.warnings.isEmpty)
+        try f.write(".codex/skills/demo/extra.md", "Edited in place")
+        reopened.snapshot = f.snapshot()
+        #expect(reopened.warnings.count == 1)
+        try f.write(".codex/skills/demo/extra.md", "Another version")
+        reopened.snapshot = f.snapshot()
+        #expect(reopened.warnings.isEmpty)
         try FileManager.default.removeItem(atPath: f.layout.path(".codex/skills/demo"))
         try f.skill("Developer/skills/demo")
+        try f.write("Developer/skills/demo/extra.md", "Third version")
         try f.link(".codex/skills/demo", to: "../../Developer/skills/demo")
         reopened.snapshot = f.snapshot()
         #expect(reopened.warnings.count == 1)

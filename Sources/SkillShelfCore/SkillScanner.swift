@@ -243,7 +243,8 @@ public enum SkillScanner {
         return Snapshot(
             generation: generation, entries: entries, harnessRoots: harnessRoots, notes: inputs.notes,
             visible: inputs.visible, pendingVisibility: inputs.pendingVisibility, prompts: prompts,
-            installations: installations, isPartial: inputs.isPartial
+            installations: installations, isPartial: inputs.isPartial,
+            contentFingerprints: ContentFingerprint.fingerprints(for: entries)
         )
     }
 

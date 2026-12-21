@@ -47,9 +47,13 @@ import Testing
         #expect(first.id == "foo")
         #expect(first.scope == nil)
         #expect(!first.sameTarget)
+        #expect(first.isConflict)
         #expect(!first.organizeEntries(layout: fixture.layout).isEmpty)
         #expect(first.removableLinks.isEmpty)
         #expect(fixture.snapshot().duplicateGroups(for: nil).first?.reviewKey == first.reviewKey)
+
+        try fixture.write(".codex/skills/foo/extra.md", "changed again")
+        #expect(fixture.snapshot().duplicateGroups(for: nil).first?.reviewKey != first.reviewKey)
 
         try fixture.skill(".grok/skills/foo")
         let grown = try #require(fixture.snapshot().duplicateGroups(for: nil).first)
@@ -71,6 +75,7 @@ import Testing
 
         let group = try #require(fixture.snapshot(inputs).duplicateGroups(for: .claude).first)
         #expect(group.entries.count == 2)
+        #expect(group.matchingContent)
         #expect(group.organizeEntries(layout: fixture.layout).map(\.entryPath) == [fixture.layout.path(".claude/skills/app-resizability")])
 
         try fixture.skill(".agents/skills/app-resizability")
@@ -87,5 +92,68 @@ import Testing
         let plugin = Root(path: fixture.layout.path("plugins/x/skills"), kind: .plugin, plugin: ref)
         let group = try #require(fixture.snapshot(.init(claudePluginRoots: [plugin])).duplicateGroups(for: .claude).first)
         #expect(group.organizeEntries(layout: fixture.layout).isEmpty)
+    }
+
+    @Test func equivalentCopiesMatchIgnoringMetadataOrderAndFinderFiles() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.skill(".claude/skills/foo")
+        try fixture.write(".claude/skills/foo/references/a.md", "A")
+        try fixture.write(".codex/skills/foo/SKILL.md", "---\ndescription: About foo\nname: foo\n---\nBody\n")
+        try fixture.write(".codex/skills/foo/references/a.md", "A")
+        try fixture.write(".codex/skills/foo/.DS_Store", "finder")
+        try fixture.write(".codex/skills/foo/references/.DS_Store", "finder")
+
+        let group = try #require(fixture.snapshot().duplicateGroups(for: nil).first)
+        #expect(!group.sameTarget)
+        #expect(group.matchingContent)
+        #expect(!group.isConflict)
+        #expect(!group.organizeEntries(layout: fixture.layout).isEmpty)
+
+        try fixture.write(".codex/skills/foo/references/a.md", "B")
+        #expect(fixture.snapshot().duplicateGroups(for: nil).first?.isConflict == true)
+    }
+
+    @Test func ambiguousOrUnreadableContentFailsClosed() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let block = "---\nname: foo\ndescription: |\n  About foo\n---\nBody\n"
+        let reordered = "---\ndescription: |\n  About foo\nname: foo\n---\nBody\n"
+        try fixture.write(".claude/skills/foo/SKILL.md", block)
+        try fixture.write(".codex/skills/foo/SKILL.md", reordered)
+        #expect(fixture.snapshot().duplicateGroups(for: nil).first?.isConflict == true)
+
+        try fixture.write(".codex/skills/foo/SKILL.md", block)
+        #expect(fixture.snapshot().duplicateGroups(for: nil).first?.matchingContent == true)
+
+        try fixture.write(".claude/skills/foo/SKILL.md", "---\nname: foo\nname: foo\n---\nBody\n")
+        try fixture.write(".codex/skills/foo/SKILL.md", "---\nname: foo\nname: foo\n---\nBody\n")
+        #expect(fixture.snapshot().duplicateGroups(for: nil).first?.matchingContent == true)
+
+        try fixture.link(".claude/skills/foo/gone.md", to: "missing.md")
+        try fixture.link(".codex/skills/foo/gone.md", to: "missing.md")
+        #expect(fixture.snapshot().duplicateGroups(for: nil).first?.isConflict == true)
+
+        try FileManager.default.removeItem(atPath: fixture.layout.path(".claude/skills/foo/gone.md"))
+        try FileManager.default.removeItem(atPath: fixture.layout.path(".codex/skills/foo/gone.md"))
+        let secret = fixture.layout.path(".codex/skills/foo/secret.md")
+        try fixture.write(".claude/skills/foo/secret.md", "x")
+        try fixture.write(".codex/skills/foo/secret.md", "x")
+        #expect(fixture.snapshot().duplicateGroups(for: nil).first?.matchingContent == true)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: secret)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: secret) }
+        #expect(fixture.snapshot().duplicateGroups(for: nil).first?.isConflict == true)
+    }
+
+    @Test func fingerprintsOnlyPotentialDuplicates() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.skill(".claude/skills/foo")
+        try fixture.skill(".codex/skills/foo")
+        try fixture.skill(".claude/skills/solo")
+        let snapshot = fixture.snapshot()
+        #expect(Set(snapshot.contentFingerprints.keys) == [
+            fixture.layout.path(".claude/skills/foo"), fixture.layout.path(".codex/skills/foo"),
+        ])
     }
 }

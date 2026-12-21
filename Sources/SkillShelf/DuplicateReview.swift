@@ -15,9 +15,12 @@ struct DuplicateReview: View {
     var body: some View {
         @Bindable var model = model
         let sharedCount = model.duplicateGroups.count { $0.sameTarget }
-        let conflicts = model.duplicateGroups.count - sharedCount
+        let matchingCount = model.duplicateGroups.count { $0.matchingContent }
+        let conflicts = model.duplicateGroups.count - sharedCount - matchingCount
         let groups = model.duplicateGroups.filter {
-            (model.showSharedFolders || !$0.sameTarget) && (query.isEmpty || $0.id.localizedCaseInsensitiveContains(query))
+            (model.showSharedFolders || !$0.sameTarget)
+                && (model.showMatchingCopies || !$0.matchingContent)
+                && (query.isEmpty || $0.id.localizedCaseInsensitiveContains(query))
         }
         let selected = groups.first { $0.id == model.focusedDuplicate } ?? groups.first
         let warnings = model.warnings
@@ -44,6 +47,8 @@ struct DuplicateReview: View {
                             HStack {
                                 if group.sameTarget {
                                     Image(systemName: "link").foregroundStyle(.secondary)
+                                } else if group.matchingContent {
+                                    Image(systemName: "checkmark.seal").foregroundStyle(.green)
                                 } else {
                                     Image(systemName: reviewed ? "checkmark.circle" : "exclamationmark.triangle.fill")
                                         .foregroundStyle(reviewed ? Color.secondary : Color.orange)
@@ -68,17 +73,22 @@ struct DuplicateReview: View {
                             .padding(20)
                     }
                     .id(selected.id)
-                } else if query.isEmpty && sharedCount > 0 {
+                } else if query.isEmpty && conflicts == 0 {
                     ContentUnavailableView("No conflicts", systemImage: "checkmark.circle",
-                        description: Text("Show shared folders to manage links to the same skill."))
+                        description: Text("All paths point to the same folder or have matching contents."))
                 } else {
                     ContentUnavailableView(query.isEmpty ? "No duplicates" : "No matches", systemImage: "doc.on.doc")
                 }
             }
             Divider()
             HStack {
+                if matchingCount > 0 {
+                    Toggle("Matching copies (\(matchingCount))", isOn: $model.showMatchingCopies)
+                        .toggleStyle(.checkbox)
+                        .help("Show separate folders with matching instructions and supporting files.")
+                }
                 if sharedCount > 0 {
-                    Toggle("Show shared folders (\(sharedCount))", isOn: $model.showSharedFolders)
+                    Toggle("Shared folders (\(sharedCount))", isOn: $model.showSharedFolders)
                         .toggleStyle(.checkbox)
                         .help("These paths point to the same folder and don’t need review.")
                 }
@@ -120,6 +130,12 @@ struct DuplicateReview: View {
                 Label("Same folder, multiple paths", systemImage: "link").font(.headline)
                 Text(model.layout.display(folder)).textSelection(.enabled).foregroundStyle(.secondary)
                 Text("These paths share one copy. Keep links needed by other harnesses.").fixedSize(horizontal: false, vertical: true)
+            } else if group.matchingContent {
+                Label("Matching copies", systemImage: "checkmark.seal").font(.headline)
+                Text("These folders contain the same instructions and supporting files. If they differ on a future scan, SkillShelf will flag them again.")
+                if group.entries.contains(where: { $0.root.plugin != nil }) {
+                    Text("Plugin copies stay in place and update independently.").foregroundStyle(.secondary)
+                }
             } else {
                 Label("Same name, different locations", systemImage: "doc.on.doc").font(.headline)
                 if let plugin = group.entries.compactMap({ $0.root.plugin }).first {
@@ -133,12 +149,12 @@ struct DuplicateReview: View {
             if canMove {
                 Text("Keep one editable copy in ~/.agents/skills and use symlinks at the original locations. Review the changes before moving.")
             }
-            if !group.sameTarget {
+            if group.isConflict {
                 Text("Marking reviewed clears this warning in \(scope) only. Files and links stay in place.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             HStack {
-                if !group.sameTarget {
+                if group.isConflict {
                     Button(reviewed ? "Restore warning" : "Mark reviewed") {
                         model.setReviewed([group], reviewed: !reviewed)
                     }

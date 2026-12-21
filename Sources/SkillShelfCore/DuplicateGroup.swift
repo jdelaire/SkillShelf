@@ -5,6 +5,8 @@ public struct DuplicateGroup: Identifiable, Sendable, Hashable {
     public let scope: HarnessID?
     public let entries: [SkillEntry]
     public let sameTarget: Bool
+    public let matchingContent: Bool
+    public var isConflict: Bool { !sameTarget && !matchingContent }
     public let reviewKey: String
     public let removableLinks: [SkillEntry]
     let organizeCandidates: [SkillEntry]
@@ -51,6 +53,15 @@ extension Snapshot {
         let members = entries
             .map { "\($0.entryPath)\u{1F}\($0.linkDestination ?? "")\u{1F}\($0.resolvedPath ?? "")" }
             .joined(separator: "\u{1E}")
+        let sameTarget = targets.count == 1 && entries.allSatisfy { !$0.isBroken }
+        let fingerprints = Set(entries.map { $0.resolvedPath.flatMap { contentFingerprints[$0] } })
+        let matchingContent = !sameTarget && fingerprints.count == 1 && !fingerprints.contains(nil)
+        var reviewKey = "\(scope?.rawValue ?? "shared")\u{1D}\(name)\u{1D}\(members)"
+        if !sameTarget && !matchingContent {
+            reviewKey += "\u{1D}" + entries
+                .map { $0.resolvedPath.flatMap { contentFingerprints[$0] } ?? "" }
+                .joined(separator: "\u{1E}")
+        }
         let candidates = isPartial ? [] : entries.filter { entry in
             guard entry.root.kind == .user, entry.protection == .none, let resolved = entry.resolvedPath else { return false }
             return (resolved as NSString).lastPathComponent == name
@@ -60,8 +71,9 @@ extension Snapshot {
             id: name,
             scope: scope,
             entries: entries,
-            sameTarget: targets.count == 1 && entries.allSatisfy { !$0.isBroken },
-            reviewKey: "\(scope?.rawValue ?? "shared")\u{1D}\(name)\u{1D}\(members)",
+            sameTarget: sameTarget,
+            matchingContent: matchingContent,
+            reviewKey: reviewKey,
             removableLinks: entries.filter(canRemoveDuplicateLink),
             organizeCandidates: candidates,
             ownedTargets: Set(candidateTargets.filter { target in
