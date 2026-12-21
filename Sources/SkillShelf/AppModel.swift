@@ -50,6 +50,7 @@ struct OrganizeRequest: Identifiable {
     let keepRedundantLinks: Bool
     let resolutions: [String: String?]
     let plan: OrganizePlan
+    var duplicateKey: String?
 }
 
 @MainActor
@@ -105,8 +106,22 @@ final class AppModel {
 
     func compareDuplicates() {
         defer { pendingComparison = nil }
-        guard let group = duplicateGroups.first(where: { $0.reviewKey == pendingComparison && $0.canOrganize }) else { return }
-        requestOrganize(entries: group.entries, keepRedundantLinks: false)
+        guard let pendingComparison else { return }
+        organizeRequest = sharedMoveRequest(key: pendingComparison)
+    }
+
+    private func sharedMoveRequest(key: String, resolutions: [String: String?] = [:]) -> OrganizeRequest? {
+        guard let group = duplicateGroups.first(where: { $0.reviewKey == key }) else { return nil }
+        let entries = group.organizeEntries(layout: layout)
+        guard !entries.isEmpty else { return nil }
+        let plan = OrganizePlanner.plan(
+            in: snapshot, layout: layout, entries: entries, keepRedundantLinks: true,
+            resolutions: resolutions, allowExternalMove: true, requireVersionChoice: true
+        )
+        return OrganizeRequest(
+            id: key, targetEntries: entries, keepRedundantLinks: true,
+            resolutions: resolutions, plan: plan, duplicateKey: key
+        )
     }
 
     func removeRedundantLink(_ entry: SkillEntry) async {
@@ -316,7 +331,9 @@ final class AppModel {
             }
         }
         if let request = organizeRequest {
-            if let targets = request.targetEntries {
+            if let key = request.duplicateKey {
+                organizeRequest = sharedMoveRequest(key: key, resolutions: request.resolutions)
+            } else if let targets = request.targetEntries {
                 let refreshed = targets.compactMap { snapshot.entry(id: $0.id) }
                 organizeRequest = refreshed.isEmpty ? nil : OrganizeRequest(
                     id: request.id, targetEntries: refreshed, keepRedundantLinks: request.keepRedundantLinks,
@@ -397,7 +414,11 @@ final class AppModel {
     func setOrganizeResolution(name: String, path: String?) {
         guard let request = organizeRequest else { return }
         var resolutions = request.resolutions
-        resolutions[name] = path
+        resolutions.updateValue(path, forKey: name)
+        if let key = request.duplicateKey {
+            organizeRequest = sharedMoveRequest(key: key, resolutions: resolutions)
+            return
+        }
         let plan = OrganizePlanner.plan(
             in: snapshot, layout: layout, entries: request.targetEntries,
             keepRedundantLinks: request.keepRedundantLinks, resolutions: resolutions

@@ -303,6 +303,9 @@ struct OrganizeSheet: View {
     let request: OrganizeRequest
 
     private var title: String {
+        if request.duplicateKey != nil, let first = request.targetEntries?.first {
+            return "Share \(first.name) through ~/.agents/skills"
+        }
         guard let targets = request.targetEntries else {
             return "Organize skills into ~/.agents/skills"
         }
@@ -316,16 +319,25 @@ struct OrganizeSheet: View {
         let plan = request.plan
         VStack(alignment: .leading, spacing: 14) {
             Text(title).font(.title3.weight(.semibold))
-            Text("Moves local shareable skill folders into ~/.agents/skills and keeps harness folders working via symlinks.")
-                .foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 4) {
-                Toggle("Keep symlinks in roots that already read ~/.agents/skills", isOn: Binding(
-                    get: { request.keepRedundantLinks },
-                    set: { model.updateOrganize(keepRedundantLinks: $0) }
-                ))
-                Text("Codex, Cursor, OpenCode, Grok, and Muse read ~/.agents/skills directly. Uncheck to avoid duplicate entries in those harnesses.")
-                    .font(.caption)
+            if request.duplicateKey != nil {
+                Text("Keep one copy in ~/.agents/skills. Original locations become symlinks to it. Plugin copies stay unchanged.")
                     .foregroundStyle(.secondary)
+                if plan.conflicts.contains(where: { !$0.allIdentical }) {
+                    Text("Choose which version to keep. Other editable copies will move to the Trash.")
+                        .foregroundStyle(.orange)
+                }
+            } else {
+                Text("Moves local shareable skill folders into ~/.agents/skills and keeps harness folders working via symlinks.")
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Keep symlinks in roots that already read ~/.agents/skills", isOn: Binding(
+                        get: { request.keepRedundantLinks },
+                        set: { model.updateOrganize(keepRedundantLinks: $0) }
+                    ))
+                    Text("Codex, Cursor, OpenCode, Grok, and Muse read ~/.agents/skills directly. Uncheck to avoid duplicate entries in those harnesses.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             if plan.items.isEmpty && plan.conflicts.isEmpty {
                 Label("Everything eligible is already organized.", systemImage: "checkmark.circle.fill")

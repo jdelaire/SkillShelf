@@ -98,6 +98,7 @@ struct DuplicateReview: View {
 
     private func details(_ group: DuplicateGroup) -> some View {
         let reviewed = model.reviewedKeys.contains(group.reviewKey)
+        let canMove = !group.organizeEntries(layout: model.layout).isEmpty
         return VStack(alignment: .leading, spacing: 14) {
             Text(group.id).font(.title2.weight(.semibold)).textSelection(.enabled)
             if group.sameTarget, let folder = group.entries.first?.resolvedPath {
@@ -106,10 +107,32 @@ struct DuplicateReview: View {
                 Text("These paths share one copy. Keep links needed by other harnesses.").fixedSize(horizontal: false, vertical: true)
             } else {
                 Label("Same name, different locations", systemImage: "doc.on.doc").font(.headline)
-                Text(group.canOrganize
-                     ? "Compare copies and choose which to keep before making changes."
-                     : "Inspect each location in Finder. Some paths can’t be merged automatically.")
+                if let plugin = group.entries.compactMap({ $0.root.plugin }).first {
+                    Text("The \(plugin.id) plugin provides a separate copy. Manage it in \(plugin.owner.displayName) settings. Removing a local link won’t remove the plugin copy.")
+                } else if canMove {
+                    Text("Compare copies and choose which to keep before making changes.")
+                } else {
+                    Text("Inspect each location in Finder. Some paths can’t be merged automatically.")
+                }
             }
+            if canMove {
+                Text("Keep one editable copy in ~/.agents/skills and use symlinks at the original locations. Review the changes before moving.")
+            }
+            Text("Marking reviewed clears this warning in \(scope) only. Files and links stay in place.")
+                .font(.callout).foregroundStyle(.secondary)
+            HStack {
+                Button(reviewed ? "Restore warning" : "Mark reviewed") {
+                    model.setReviewed([group], reviewed: !reviewed)
+                }
+                if canMove {
+                    Button("Move to ~/.agents/skills and link back…") {
+                        model.pendingComparison = group.reviewKey
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .disabled(!model.canMutate || model.isScanning)
             ForEach(group.entries) { entry in
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -132,21 +155,6 @@ struct DuplicateReview: View {
                 .padding(12)
                 .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
             }
-            Text("Marking reviewed clears this warning in \(scope) only. Files and links stay in place.")
-                .font(.callout).foregroundStyle(.secondary)
-            HStack {
-                Button(reviewed ? "Restore warning" : "Mark reviewed") {
-                    model.setReviewed([group], reviewed: !reviewed)
-                }
-                if group.canOrganize {
-                    Button("Compare and organize…") {
-                        model.pendingComparison = group.reviewKey
-                        dismiss()
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-            }
-            .disabled(!model.canMutate || model.isScanning)
         }
     }
 }

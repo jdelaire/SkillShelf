@@ -260,4 +260,69 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: fixture.layout.path(".claude/skills/beta")))
         #expect(FileManager.default.fileExists(atPath: fixture.layout.path(".codex/skills/.system/builtin/SKILL.md")))
     }
+
+    @Test func explicitExternalMoveLinksBackAndRetargetsWithoutTrashing() throws {
+        let fixture = try Fixture(installed: [.claude, .codex, .cursor])
+        defer { fixture.remove() }
+        try fixture.skill("Developer/skills/ext")
+        let links = [".claude/skills/ext", ".codex/skills/ext", ".cursor/skills/ext"]
+        for link in links { try fixture.link(link, to: "../../Developer/skills/ext") }
+        let snapshot = fixture.snapshot()
+        let selected = [try #require(fixture.entry(snapshot, ".claude/skills/ext"))]
+        let source = fixture.layout.path("Developer/skills/ext")
+        let destination = fixture.layout.path(".agents/skills/ext")
+
+        let regular = OrganizePlanner.plan(in: snapshot, layout: fixture.layout, entries: selected, keepRedundantLinks: true)
+        #expect(regular.moves.isEmpty)
+        #expect(regular.externalCount == 1)
+        #expect(OrganizePlanner.plan(in: snapshot, layout: fixture.layout, allowExternalMove: true).moves.isEmpty)
+
+        let plan = OrganizePlanner.plan(
+            in: snapshot, layout: fixture.layout, entries: selected, keepRedundantLinks: false, allowExternalMove: true
+        )
+        let item = try #require(plan.moves.first)
+        #expect(plan.moves.count == 1)
+        #expect(plan.externalCount == 0)
+        guard case .move(let from, let to, let linkBack, let trash, let retarget) = item.action else {
+            Issue.record("expected move"); return
+        }
+        #expect(from.path == source)
+        #expect(to == destination)
+        #expect(linkBack)
+        #expect(trash.isEmpty)
+        #expect(Set(retarget.map(\.path)) == Set(links.map(fixture.layout.path)))
+
+        let outcome = try Mutator.preflightAndOrganize(plan, layout: fixture.layout)
+        #expect(outcome == OrganizeOutcome(moved: 1, trashedDuplicates: 0, linked: 1, retargeted: 3))
+        #expect(FileManager.default.fileExists(atPath: destination + "/SKILL.md"))
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: source)) != nil)
+        for path in [source] + links.map(fixture.layout.path) {
+            #expect(Paths.canonical(path) == destination)
+        }
+    }
+
+    @Test func externalMoveReplacesAgentsLinkToSameSource() throws {
+        let fixture = try Fixture(installed: [.claude, .codex])
+        defer { fixture.remove() }
+        try fixture.skill("Developer/skills/ext")
+        try fixture.link(".agents/skills/ext", to: "../../Developer/skills/ext")
+        try fixture.link(".claude/skills/ext", to: "../../Developer/skills/ext")
+        let snapshot = fixture.snapshot()
+        let selected = [try #require(fixture.entry(snapshot, ".claude/skills/ext"))]
+        let destination = fixture.layout.path(".agents/skills/ext")
+
+        let plan = OrganizePlanner.plan(
+            in: snapshot, layout: fixture.layout, entries: selected, keepRedundantLinks: true, allowExternalMove: true
+        )
+        let item = try #require(plan.moves.first)
+        guard case .move(_, _, _, let trash, let retarget) = item.action else { Issue.record("expected move"); return }
+        #expect(trash.map(\.expectation.path) == [destination])
+        #expect(retarget.map(\.path) == [fixture.layout.path(".claude/skills/ext")])
+
+        let outcome = try Mutator.preflightAndOrganize(plan, layout: fixture.layout)
+        #expect(outcome == OrganizeOutcome(moved: 1, trashedDuplicates: 1, linked: 1, retargeted: 1))
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: destination)) == nil)
+        #expect(FileManager.default.fileExists(atPath: destination + "/SKILL.md"))
+        #expect(Paths.canonical(fixture.layout.path("Developer/skills/ext")) == destination)
+    }
 }

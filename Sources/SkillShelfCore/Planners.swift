@@ -576,13 +576,16 @@ public enum OrganizePlanner {
         layout: Layout,
         entries: [SkillEntry]? = nil,
         keepRedundantLinks: Bool = false,
-        resolutions: [String: String?] = [:]
+        resolutions: [String: String?] = [:],
+        allowExternalMove: Bool = false,
+        requireVersionChoice: Bool = false
     ) -> OrganizePlan {
         let candidates = entries ?? snapshot.shareableRows().map(\.entry)
         let canonicalAgents = Paths.canonical(layout.agentsSkills) ?? layout.agentsSkills
         var alreadyOrganized = 0
         var external = 0
         var movable: [SkillEntry] = []
+        var externalSources: [String: SkillEntry] = [:]
 
         for entry in candidates {
             guard let resolved = entry.resolvedPath, entry.root.kind == .user, entry.protection == .none else { continue }
@@ -592,6 +595,7 @@ public enum OrganizePlanner {
             }
             guard let owner = DeletePlanner.userRootFolder(at: resolved, snapshot) else {
                 external += 1
+                if externalSources[resolved] == nil { externalSources[resolved] = entry }
                 continue
             }
             if !movable.contains(where: { $0.id == owner.id }) {
@@ -651,7 +655,7 @@ public enum OrganizePlanner {
                 if let explicit = resolutions[name] {
                     chosenPath = explicit
                 } else {
-                    chosenPath = inspected.first?.path
+                    chosenPath = requireVersionChoice && !allIdentical ? nil : inspected.first?.path
                 }
 
                 guard let chosenPath, let winner = inspected.first(where: { $0.path == chosenPath }) else {
@@ -715,6 +719,33 @@ public enum OrganizePlanner {
             ))
         }
 
+        if allowExternalMove, entries != nil, movable.isEmpty, externalSources.count == 1, let first = externalSources.first,
+           isExternalSource(first.key, in: snapshot) {
+            let source = first.key
+            let destination = layout.agentsSkills + "/" + (source as NSString).lastPathComponent
+            if canMoveExternal(source, layout: layout) {
+                let links = DeletePlanner.incomingLinks(to: source, snapshot)
+                items.append(OrganizeItem(
+                    entry: first.value,
+                    action: .move(
+                        source: .folder(source),
+                        destination: destination,
+                        replaceSourceWithLink: true,
+                        trashDuplicates: links.filter { $0.path == destination }
+                            .map { DuplicateCleanup(expectation: $0, replaceWithLink: false) },
+                        retargetLinks: links.filter { $0.path != destination }
+                    )
+                ))
+                external = 0
+            } else if (try? FileManager.default.attributesOfItem(atPath: destination)) != nil {
+                items.append(OrganizeItem(
+                    entry: first.value,
+                    action: .skip(reason: "\(layout.display(destination)) already exists.")
+                ))
+                external = 0
+            }
+        }
+
         return OrganizePlan(
             items: items,
             conflicts: conflicts,
@@ -775,6 +806,39 @@ public enum OrganizePlanner {
         visit(root, prefix: "")
         let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
         return (digest, fileCount, latest)
+    }
+
+    static func isExternalSource(_ path: String, in snapshot: Snapshot) -> Bool {
+        guard !snapshot.isPartial,
+              Paths.canonical(path) == path,
+              DeletePlanner.userRootFolder(at: path, snapshot) == nil
+        else { return false }
+        let related = snapshot.entries.filter { $0.resolvedPath == path || $0.entryPath == path }
+        guard !related.isEmpty,
+              related.allSatisfy({ $0.root.kind == .user && $0.protection == .none && $0.isSymlink })
+        else { return false }
+        let roots = Set(snapshot.entries.map(\.root.path) + snapshot.harnessRoots.values.flatMap { $0.map(\.root.path) })
+        return !roots.contains { root in
+            let canonical = Paths.canonical(root) ?? root
+            return Paths.isInside(canonical, path) || Paths.isInside(path, canonical)
+        }
+    }
+
+    static func canMoveExternal(_ path: String, layout: Layout) -> Bool {
+        let files = FileManager.default
+        let name = (path as NSString).lastPathComponent
+        let agents = Paths.canonical(layout.agentsSkills) ?? layout.agentsSkills
+        let destination = layout.agentsSkills + "/" + name
+        var isDirectory: ObjCBool = false
+        guard Paths.canonical(path) == path,
+              path != layout.home, Paths.isInside(path, layout.home),
+              !Paths.isInside(path, agents), !Paths.isInside(agents, path),
+              !layout.protectedPrefixes.contains(where: { Paths.isInside(path, Paths.canonical($0) ?? $0) }),
+              files.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue,
+              files.fileExists(atPath: path + "/SKILL.md")
+        else { return false }
+        guard (try? files.attributesOfItem(atPath: destination)) != nil else { return true }
+        return (try? files.destinationOfSymbolicLink(atPath: destination)) != nil && Paths.canonical(destination) == path
     }
 
     static func needsLinkAtOriginalRoot(_ rootPath: String, in snapshot: Snapshot, layout: Layout) -> Bool {

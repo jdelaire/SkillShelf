@@ -7,7 +7,23 @@ public struct DuplicateGroup: Identifiable, Sendable, Hashable {
     public let sameTarget: Bool
     public let reviewKey: String
     public let removableLinks: [SkillEntry]
-    public let canOrganize: Bool
+    let organizeCandidates: [SkillEntry]
+    let ownedTargets: Set<String>
+    let externalTargets: Set<String>
+    let spreadTargets: Set<String>
+
+    public func organizeEntries(layout: Layout) -> [SkillEntry] {
+        let agents = Paths.canonical(layout.agentsSkills) ?? layout.agentsSkills
+        let targets = Set(organizeCandidates.compactMap(\.resolvedPath))
+        guard !targets.isEmpty, !targets.allSatisfy({ Paths.isInside($0, agents) }),
+              targets.count > 1 || targets.isSubset(of: spreadTargets)
+        else { return [] }
+        if targets.isSubset(of: ownedTargets) { return organizeCandidates }
+        guard targets.count == 1, let source = targets.first, externalTargets.contains(source),
+              OrganizePlanner.canMoveExternal(source, layout: layout)
+        else { return [] }
+        return organizeCandidates
+    }
 }
 
 extension Snapshot {
@@ -35,6 +51,11 @@ extension Snapshot {
         let members = entries
             .map { "\($0.entryPath)\u{1F}\($0.linkDestination ?? "")\u{1F}\($0.resolvedPath ?? "")" }
             .joined(separator: "\u{1E}")
+        let candidates = isPartial ? [] : entries.filter { entry in
+            guard entry.root.kind == .user, entry.protection == .none, let resolved = entry.resolvedPath else { return false }
+            return (resolved as NSString).lastPathComponent == name
+        }
+        let candidateTargets = Set(candidates.compactMap(\.resolvedPath))
         return DuplicateGroup(
             id: name,
             scope: scope,
@@ -42,14 +63,14 @@ extension Snapshot {
             sameTarget: targets.count == 1 && entries.allSatisfy { !$0.isBroken },
             reviewKey: "\(scope?.rawValue ?? "shared")\u{1D}\(name)\u{1D}\(members)",
             removableLinks: entries.filter(canRemoveDuplicateLink),
-            canOrganize: targets.count > 1
-                && entries.allSatisfy { !$0.isBroken && $0.root.kind == .user && $0.protection == .none }
-                && targets.allSatisfy { target in
-                    self.entries.contains {
-                        $0.entryPath == target && $0.folderName == name && !$0.isSymlink
-                            && $0.root.kind == .user && $0.isDeletable
-                    }
-                }
+            organizeCandidates: candidates,
+            ownedTargets: Set(candidateTargets.filter { target in
+                DeletePlanner.userRootFolder(at: target, self).map(\.isDeletable) == true
+            }),
+            externalTargets: Set(candidateTargets.filter { OrganizePlanner.isExternalSource($0, in: self) }),
+            spreadTargets: Set(candidateTargets.filter { target in
+                self.entries.filter { $0.root.kind == .user && $0.resolvedPath == target }.count > 1
+            })
         )
     }
 

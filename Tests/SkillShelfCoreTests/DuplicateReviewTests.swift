@@ -43,6 +43,6 @@ struct DuplicateReviewTests {
         let group = try #require(f.snapshot().duplicateGroups(for: .codex).first)
         #expect(!group.sameTarget)
         #expect(group.removableLinks.isEmpty)
-        #expect(!group.canOrganize)
+        #expect(group.organizeEntries(layout: f.layout).isEmpty)
     }
 }
