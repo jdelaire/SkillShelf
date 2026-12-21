@@ -67,10 +67,13 @@ enum ContentFingerprint {
         else { return raw(data) }
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
         guard let close = lines.dropFirst().firstIndex(of: "---") else { return raw(data) }
-        let fields = lines[1..<close]
-        var keyed: [(String, Substring)] = []
+        var keyed: [(String, ArraySlice<Substring>)] = []
         var keys = Set<String>()
-        for line in fields {
+        var index = 1
+        while index < close {
+            let start = index
+            let line = lines[index]
+            index += 1
             guard let colon = line.firstIndex(of: ":") else { return raw(data) }
             let key = String(line[..<colon])
             let value = line[line.index(after: colon)...]
@@ -78,12 +81,20 @@ enum ContentFingerprint {
                   key.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" }),
                   value.hasPrefix(" "),
                   !value.dropFirst().trimmingCharacters(in: .whitespaces).isEmpty,
-                  !["|", ">", "[", "{", "&", "*", "!", "#"].contains(where: { value.dropFirst().hasPrefix($0) }),
                   keys.insert(key).inserted
             else { return raw(data) }
-            keyed.append((key, line))
+            let scalar = value.trimmingCharacters(in: .whitespaces)
+            if ["|", "|-", "|+", ">", ">-", ">+"].contains(scalar) {
+                guard index < close, lines[index].hasPrefix(" ") else { return raw(data) }
+                while index < close && (lines[index].isEmpty || lines[index].hasPrefix(" ")) {
+                    index += 1
+                }
+            } else if ["|", ">", "[", "{", "&", "*", "!", "#"].contains(where: { scalar.hasPrefix($0) }) {
+                return raw(data)
+            }
+            keyed.append((key, lines[start..<index]))
         }
-        let sorted = keyed.sorted { $0.0 < $1.0 }.map { $0.1 }
+        let sorted = keyed.sorted { $0.0 < $1.0 }.flatMap { $0.1 }
         let rebuilt = (["---"] + sorted + lines[close...]).joined(separator: "\n")
         return Data(("N\u{0}" + rebuilt).utf8)
     }

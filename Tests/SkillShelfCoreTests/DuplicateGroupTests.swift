@@ -114,17 +114,22 @@ import Testing
         #expect(fixture.snapshot().duplicateGroups(for: nil).first?.isConflict == true)
     }
 
+    @Test func multilineFieldsKeepTheirInternalLineOrder() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let block = "---\nname: foo\ndescription: |\n  About foo\n  More text\n---\nBody\n"
+        let reordered = "---\ndescription: |\n  About foo\n  More text\nname: foo\n---\nBody\n"
+        try fixture.write(".claude/skills/foo/SKILL.md", block)
+        try fixture.write(".codex/skills/foo/SKILL.md", reordered)
+        #expect(fixture.snapshot().duplicateGroups(for: nil).first?.matchingContent == true)
+        let changed = reordered.replacingOccurrences(of: "About foo\n  More text", with: "More text\n  About foo")
+        try fixture.write(".codex/skills/foo/SKILL.md", changed)
+        #expect(fixture.snapshot().duplicateGroups(for: nil).first?.isConflict == true)
+    }
+
     @Test func ambiguousOrUnreadableContentFailsClosed() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
-        let block = "---\nname: foo\ndescription: |\n  About foo\n---\nBody\n"
-        let reordered = "---\ndescription: |\n  About foo\nname: foo\n---\nBody\n"
-        try fixture.write(".claude/skills/foo/SKILL.md", block)
-        try fixture.write(".codex/skills/foo/SKILL.md", reordered)
-        #expect(fixture.snapshot().duplicateGroups(for: nil).first?.isConflict == true)
-
-        try fixture.write(".codex/skills/foo/SKILL.md", block)
-        #expect(fixture.snapshot().duplicateGroups(for: nil).first?.matchingContent == true)
 
         try fixture.write(".claude/skills/foo/SKILL.md", "---\nname: foo\nname: foo\n---\nBody\n")
         try fixture.write(".codex/skills/foo/SKILL.md", "---\nname: foo\nname: foo\n---\nBody\n")
