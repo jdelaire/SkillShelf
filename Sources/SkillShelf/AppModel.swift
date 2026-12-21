@@ -67,6 +67,7 @@ final class AppModel {
     private(set) var duplicateGroups: [DuplicateGroup] = []
     private(set) var reviewedKeys = Set(UserDefaults.standard.stringArray(forKey: "reviewedDuplicates") ?? [])
     var reviewingDuplicates = false
+    var showSharedFolders = false
     var focusedDuplicate: String?
     var pendingComparison: String?
     var pendingBulkMove = false
@@ -74,9 +75,12 @@ final class AppModel {
 
     private(set) var reviewedEntryIDs: Set<String> = []
 
+    private(set) var warningEntryIDs: Set<String> = []
+
     private func updateReviewedEntries() {
-        reviewedEntryIDs = Set(duplicateGroups.filter { reviewedKeys.contains($0.reviewKey) }
+        reviewedEntryIDs = Set(duplicateGroups.filter { !$0.sameTarget && reviewedKeys.contains($0.reviewKey) }
             .flatMap { $0.entries.map(\.id) })
+        warningEntryIDs = Set(warnings.flatMap { $0.entries.map(\.id) })
     }
 
     private func updateDuplicates() {
@@ -89,18 +93,20 @@ final class AppModel {
     }
 
     var warnings: [DuplicateGroup] {
-        duplicateGroups.filter { !reviewedKeys.contains($0.reviewKey) }
+        duplicateGroups.filter { !$0.sameTarget && !reviewedKeys.contains($0.reviewKey) }
     }
 
     func reviewDuplicates(for entry: SkillEntry? = nil) {
-        focusedDuplicate = entry.flatMap { skill in
-            duplicateGroups.first { $0.entries.contains(skill) }?.id
-        } ?? warnings.first?.id ?? duplicateGroups.first?.id
+        let focused = entry.flatMap { skill in
+            duplicateGroups.first { $0.entries.contains(skill) }
+        } ?? warnings.first ?? duplicateGroups.first(where: { !$0.sameTarget }) ?? duplicateGroups.first
+        focusedDuplicate = focused?.id
+        showSharedFolders = focused?.sameTarget == true
         reviewingDuplicates = true
     }
 
     func setReviewed(_ groups: [DuplicateGroup], reviewed: Bool) {
-        let keys = groups.map(\.reviewKey)
+        let keys = groups.filter { !$0.sameTarget }.map(\.reviewKey)
         if reviewed { reviewedKeys.formUnion(keys) } else { reviewedKeys.subtract(keys) }
         updateReviewedEntries()
         UserDefaults.standard.set(Array(reviewedKeys), forKey: "reviewedDuplicates")

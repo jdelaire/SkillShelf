@@ -17,8 +17,10 @@ struct SkillDetail: View {
                     Button { model.reviewDuplicates(for: entry) } label: {
                         if model.reviewedEntryIDs.contains(row.id) {
                             Label("Duplicate reviewed", systemImage: "checkmark.circle")
-                        } else {
+                        } else if model.warningEntryIDs.contains(row.id) {
                             Label("Review duplicate locations…", systemImage: "exclamationmark.triangle")
+                        } else {
+                            Label("View shared paths…", systemImage: "link")
                         }
                     }
                 }

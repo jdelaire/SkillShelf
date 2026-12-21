@@ -5,7 +5,7 @@ import Testing
 
 @MainActor
 struct DuplicateReviewTests {
-    @Test func reviewIsReversibleAndScopedToExactLocations() throws {
+    @Test func sameTargetPathsStayQuietButRemainManageable() throws {
         let f = try Fixture()
         defer { f.remove() }
         try f.skill(".agents/skills/demo")
@@ -13,24 +13,74 @@ struct DuplicateReviewTests {
         let model = AppModel(layout: f.layout)
         model.snapshot = f.snapshot()
         model.sidebar = .harness(.codex)
+        #expect(model.warnings.isEmpty)
+        let group = try #require(model.duplicateGroups.first)
+        #expect(group.sameTarget)
+        #expect(model.duplicateGroups.count == 1)
+        #expect(model.rows.count == 2)
+    }
+
+    @Test func distinctCopyOrBrokenLinkWarns() throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.skill(".agents/skills/demo")
+        try f.link(".codex/skills/demo", to: "../../.agents/skills/demo")
+        let model = AppModel(layout: f.layout)
+        model.sidebar = .harness(.codex)
+        model.snapshot = f.snapshot()
+        #expect(model.warnings.isEmpty)
+        try FileManager.default.removeItem(atPath: f.layout.path(".codex/skills/demo"))
+        try f.skill(".codex/skills/demo")
+        model.snapshot = f.snapshot()
+        #expect(model.warnings.count == 1)
+        try FileManager.default.removeItem(atPath: f.layout.path(".codex/skills/demo"))
+        try f.link(".codex/skills/demo", to: "../../missing")
+        model.snapshot = f.snapshot()
+        let broken = try #require(model.warnings.first)
+        #expect(!broken.sameTarget)
+    }
+
+    @Test func addedPluginCopyWarns() throws {
+        let f = try Fixture(installed: [.claude])
+        defer { f.remove() }
+        try f.skill("Developer/skills/demo")
+        try f.link(".claude/skills/demo", to: "../../Developer/skills/demo")
+        let model = AppModel(layout: f.layout)
+        model.sidebar = .harness(.claude)
+        model.snapshot = f.snapshot()
+        #expect(model.warnings.isEmpty)
+        try f.skill("plugins/x/skills/demo")
+        let ref = PluginRef(owner: .claude, id: "x@y", removable: true)
+        let plugin = Root(path: f.layout.path("plugins/x/skills"), kind: .plugin, plugin: ref)
+        model.snapshot = f.snapshot(.init(claudePluginRoots: [plugin]))
         let group = try #require(model.warnings.first)
+        #expect(!group.sameTarget)
+    }
+
+    @Test func manualReviewIsReversibleAndScopedToExactLocations() throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        try f.skill(".agents/skills/demo")
+        try f.skill(".codex/skills/demo")
+        try f.write(".codex/skills/demo/extra.md", "Another version")
+        let model = AppModel(layout: f.layout)
+        model.snapshot = f.snapshot()
+        model.sidebar = .harness(.codex)
+        let group = try #require(model.warnings.first)
+        #expect(!group.sameTarget)
         model.setReviewed([group], reviewed: true)
         defer { model.setReviewed([group], reviewed: false) }
         #expect(model.warnings.isEmpty)
-        #expect(model.rows.count == 2)
         #expect(model.reviewedEntryIDs == Set(group.entries.map(\.id)))
         let reopened = AppModel(layout: f.layout)
         reopened.sidebar = .harness(.codex)
         reopened.snapshot = f.snapshot()
         #expect(reopened.warnings.isEmpty)
-        reopened.sidebar = .harness(.cursor)
-        #expect(reopened.warnings.count == 1)
-        reopened.sidebar = .harness(.codex)
         try FileManager.default.removeItem(atPath: f.layout.path(".codex/skills/demo"))
-        try f.skill(".codex/skills/demo")
+        try f.skill("Developer/skills/demo")
+        try f.link(".codex/skills/demo", to: "../../Developer/skills/demo")
         reopened.snapshot = f.snapshot()
         #expect(reopened.warnings.count == 1)
-        #expect(reopened.reviewedEntryIDs.isEmpty)
         model.setReviewed([group], reviewed: false)
         #expect(model.warnings == [group])
     }

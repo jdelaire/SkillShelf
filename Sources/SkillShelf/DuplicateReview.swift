@@ -13,15 +13,19 @@ struct DuplicateReview: View {
     }
 
     var body: some View {
-        let groups = model.duplicateGroups.filter { query.isEmpty || $0.id.localizedCaseInsensitiveContains(query) }
+        @Bindable var model = model
+        let sharedCount = model.duplicateGroups.count { $0.sameTarget }
+        let conflicts = model.duplicateGroups.count - sharedCount
+        let groups = model.duplicateGroups.filter {
+            (model.showSharedFolders || !$0.sameTarget) && (query.isEmpty || $0.id.localizedCaseInsensitiveContains(query))
+        }
         let selected = groups.first { $0.id == model.focusedDuplicate } ?? groups.first
         let warnings = model.warnings
-        let shared = warnings.filter(\.sameTarget)
         VStack(spacing: 0) {
             HStack {
                 Text("Duplicates in \(scope)").font(.title3.bold())
                 Spacer()
-                Text("\(warnings.count) open · \(model.duplicateGroups.count - warnings.count) reviewed")
+                Text("\(warnings.count) open · \(conflicts - warnings.count) reviewed")
                     .foregroundStyle(.secondary)
             }
             .padding(16)
@@ -38,8 +42,12 @@ struct DuplicateReview: View {
                         ForEach(groups) { group in
                             let reviewed = model.reviewedKeys.contains(group.reviewKey)
                             HStack {
-                                Image(systemName: reviewed ? "checkmark.circle" : "exclamationmark.triangle.fill")
-                                    .foregroundStyle(reviewed ? Color.secondary : Color.orange)
+                                if group.sameTarget {
+                                    Image(systemName: "link").foregroundStyle(.secondary)
+                                } else {
+                                    Image(systemName: reviewed ? "checkmark.circle" : "exclamationmark.triangle.fill")
+                                        .foregroundStyle(reviewed ? Color.secondary : Color.orange)
+                                }
                                 Text(group.id).lineLimit(1).truncationMode(.middle)
                                 Spacer()
                                 Text(group.entries.count, format: .number).foregroundStyle(.secondary)
@@ -60,18 +68,19 @@ struct DuplicateReview: View {
                             .padding(20)
                     }
                     .id(selected.id)
+                } else if query.isEmpty && sharedCount > 0 {
+                    ContentUnavailableView("No conflicts", systemImage: "checkmark.circle",
+                        description: Text("Show shared folders to manage links to the same skill."))
                 } else {
                     ContentUnavailableView(query.isEmpty ? "No duplicates" : "No matches", systemImage: "doc.on.doc")
                 }
             }
             Divider()
             HStack {
-                if !shared.isEmpty {
-                    Button("Mark all shared folders reviewed (\(shared.count))") {
-                        model.setReviewed(shared, reviewed: true)
-                    }
-                    .help("Clear warnings for paths pointing to the same folder in \(scope). No files change.")
-                    .disabled(!model.canMutate || model.isScanning || !query.isEmpty)
+                if sharedCount > 0 {
+                    Toggle("Show shared folders (\(sharedCount))", isOn: $model.showSharedFolders)
+                        .toggleStyle(.checkbox)
+                        .help("These paths point to the same folder and don’t need review.")
                 }
                 Spacer()
                 if model.isScanning || model.isWorking { ProgressView().controlSize(.small) }
@@ -124,11 +133,15 @@ struct DuplicateReview: View {
             if canMove {
                 Text("Keep one editable copy in ~/.agents/skills and use symlinks at the original locations. Review the changes before moving.")
             }
-            Text("Marking reviewed clears this warning in \(scope) only. Files and links stay in place.")
-                .font(.callout).foregroundStyle(.secondary)
+            if !group.sameTarget {
+                Text("Marking reviewed clears this warning in \(scope) only. Files and links stay in place.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             HStack {
-                Button(reviewed ? "Restore warning" : "Mark reviewed") {
-                    model.setReviewed([group], reviewed: !reviewed)
+                if !group.sameTarget {
+                    Button(reviewed ? "Restore warning" : "Mark reviewed") {
+                        model.setReviewed([group], reviewed: !reviewed)
+                    }
                 }
                 if canMove {
                     Button("Move to ~/.agents/skills and link back…") {

@@ -45,7 +45,10 @@ struct SharedMoveReviewTests {
         let model = AppModel(layout: f.layout)
         model.snapshot = f.snapshot()
         model.sidebar = .harness(.cursor)
-        model.pendingComparison = try #require(model.warnings.first?.reviewKey)
+        #expect(model.warnings.isEmpty)
+        let group = try #require(model.duplicateGroups.first)
+        #expect(group.sameTarget)
+        model.pendingComparison = group.reviewKey
         model.compareDuplicates()
         let plan = try #require(model.organizeRequest?.plan)
         #expect(plan.trashedDuplicateCount == 0)
@@ -57,6 +60,7 @@ struct SharedMoveReviewTests {
             #expect(Paths.canonical(f.layout.path(root + "/skills/demo")) == destination)
         }
         model.snapshot = f.snapshot()
-        #expect(model.warnings.first?.organizeEntries(layout: f.layout).isEmpty == true)
+        #expect(model.warnings.isEmpty)
+        #expect(model.duplicateGroups.first?.organizeEntries(layout: f.layout).isEmpty == true)
     }
 }

@@ -315,7 +315,7 @@ struct SkillTable: View {
                         .foregroundStyle(.secondary)
                         .help(reason)
                 }
-                if row.duplicate, !model.reviewedEntryIDs.contains(row.id) {
+                if model.warningEntryIDs.contains(row.id) {
                     Button { model.reviewDuplicates(for: row.entry) } label: {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
