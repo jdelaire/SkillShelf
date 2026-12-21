@@ -30,6 +30,8 @@ final class SkillUpdateState {
     private let defaults: UserDefaults
     private var report: Report?
     private(set) var checking = false
+    var review: UpdateReview?
+    var showingBackups = false
     var query = ""
     var filter: SkillUpdateStatus?
     var selection: String?
@@ -58,6 +60,10 @@ final class SkillUpdateState {
         }
     }
 
+    func canInstall(_ row: SkillUpdate, layout: SkillShelfCore.Layout) -> Bool {
+        failures[row.id] == nil && SkillInstaller.eligible(row, layout: layout)
+    }
+
     func schedule(_ model: AppModel) async {
         while !Task.isCancelled {
             let interval: TimeInterval = failures.isEmpty ? 86400 : 3600
@@ -78,7 +84,7 @@ final class SkillUpdateState {
         }
     }
 
-    func check(_ model: AppModel, rescan: Bool = true) async {
+    func check(_ model: AppModel, rescan: Bool = true, invalidating: Set<String> = []) async {
         guard !checking, model.hasCompletedFullScan, !model.isWorking, !model.isScanning else { return }
         checking = true
         defer { checking = false }
@@ -87,16 +93,16 @@ final class SkillUpdateState {
         let results = await SkillUpdateChecker.check(snapshot: snapshot, layout: model.layout)
         let enriched = await PluginUpdateCheck.enrich(results, snapshot: snapshot, layout: model.layout)
         guard !Task.isCancelled else { return }
-        record(enriched)
+        record(enriched, invalidating: invalidating)
     }
 
-    func record(_ enriched: [SkillUpdate]) {
+    func record(_ enriched: [SkillUpdate], invalidating: Set<String> = []) {
         let previous = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
         var failures: [String: String] = [:]
         let merged = enriched.map { row in
             guard row.status == .unavailable else { return row }
             failures[row.id] = row.detail
-            guard let prior = previous[row.id], prior.source == row.source,
+            guard !invalidating.contains(row.id), let prior = previous[row.id], prior.source == row.source,
                   prior.installedRevision != nil, prior.latestRevision != nil else { return row }
             return prior
         }
@@ -117,6 +123,7 @@ struct SkillUpdatesTable: View {
     var body: some View {
         @Bindable var state = model.updates
         let rows = state.filtered
+        let eligible = rows.filter { state.canInstall($0, layout: model.layout) }
         VStack(spacing: 0) {
             HStack {
                 Picker("Status", selection: $state.filter) {
@@ -136,6 +143,22 @@ struct SkillUpdatesTable: View {
                 .disabled(state.checking || model.isScanning || !model.canMutate)
             }
             .padding(12)
+            Divider()
+            HStack {
+                Button {
+                    state.showingBackups = true
+                } label: {
+                    Label("Backups…", systemImage: "clock.arrow.circlepath")
+                }
+                Spacer()
+                Button(eligible.isEmpty ? "Review updates…" : "Review updates (\(eligible.count))…") {
+                    state.review = UpdateReview(rows: eligible)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(eligible.isEmpty || state.checking || model.isScanning || !model.canMutate)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
             Divider()
             if !state.failures.isEmpty {
                 Label("Check failed for \(state.failures.count) skills. Previous results shown where available.", systemImage: "exclamationmark.triangle")
@@ -202,6 +225,16 @@ struct SkillUpdateDetail: View {
                         Text("Showing a previous result. " + error).foregroundStyle(.orange)
                     }
                     Text(row.detail).textSelection(.enabled)
+                    if state.canInstall(row, layout: model.layout) {
+                        Button("Review update…") {
+                            state.review = UpdateReview(rows: [row])
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(state.checking || model.isScanning || !model.canMutate)
+                    } else if row.status == .updateAvailable && state.failures[row.id] == nil {
+                        Text("Use the original installer to update this skill. SkillShelf can update verified GitHub skills in ~/.agents/skills.")
+                            .foregroundStyle(.secondary)
+                    }
                     Divider()
                     Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
                         if let source = row.source { PathRow(label: "Source", value: source) }
@@ -215,7 +248,7 @@ struct SkillUpdateDetail: View {
                     }
                 } else {
                     Text("Skill updates").font(.title2.bold())
-                    Text("Each skill folder is checked once, even when several harnesses link to it.")
+                    Text("Review updates to choose which skills to install. Each update creates a backup. Linked copies share the change.")
                         .foregroundStyle(.secondary)
                     ForEach(SkillUpdateStatus.order, id: \.self) { status in
                         let count = state.rows.count { $0.status == status }

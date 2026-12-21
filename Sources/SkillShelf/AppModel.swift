@@ -282,7 +282,7 @@ final class AppModel {
     func handleDidBecomeActive() async {
         guard didResignActive else { return }
         didResignActive = false
-        await refresh()
+        if !isWorking { await refresh() }
     }
 
     func refresh() async {

@@ -140,6 +140,8 @@ struct ContentView: View {
         .sheet(isPresented: $model.reviewingDuplicates, onDismiss: model.compareDuplicates) {
             DuplicateReview()
         }
+        .sheet(item: $updates.review) { SkillUpdateReviewSheet(review: $0) }
+        .sheet(isPresented: $updates.showingBackups) { SkillBackupsSheet() }
         .sheet(isPresented: $model.reviewingBulkMove) { BulkMoveSheet() }
         .sheet(item: $model.deleteRequest) { DeleteSheet(request: $0) }
         .sheet(item: $model.pushRequest) { PushSheet(request: $0) }
