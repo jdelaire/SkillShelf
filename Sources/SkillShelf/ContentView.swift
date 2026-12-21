@@ -190,7 +190,9 @@ struct LoadingStateView: View {
 }
 
 private struct SkillTableItem: Identifiable {
-    let row: HarnessRow
+    let row: HarnessRow?
+    let children: [SkillTableItem]?
+    let name: String
     let nameSort: String
     let locationDisplay: String
     let locationSort: String
@@ -199,7 +201,26 @@ private struct SkillTableItem: Identifiable {
     let sourceSort: String
     let harnessCount: Int
 
-    var id: String { row.id }
+    var id: String { row?.id ?? "provider:\(name)" }
+
+    static func grouped(_ items: [Self]) -> [Self] {
+        let groups = Dictionary(grouping: items) { $0.row?.entry.provider }
+        var roots = groups[nil] ?? []
+        for (provider, skills) in groups {
+            guard let provider, let first = skills.first else { continue }
+            guard skills.count > 1 else {
+                roots.append(first)
+                continue
+            }
+            roots.append(Self(
+                row: nil, children: skills, name: provider, nameSort: provider.localizedLowercase,
+                locationDisplay: "", locationSort: first.locationSort,
+                kindSort: first.kindSort, sourceDisplay: "", sourceSort: first.sourceSort,
+                harnessCount: first.harnessCount
+            ))
+        }
+        return roots
+    }
 }
 
 struct SkillTable: View {
@@ -238,6 +259,8 @@ struct SkillTable: View {
             let coverage = includeCoverage ? model.snapshot.sharedHarnesses(for: row.entry).filter { !$0.1 }.count : 0
             return SkillTableItem(
                 row: row,
+                children: nil,
+                name: row.entry.name,
                 nameSort: row.entry.name.localizedLowercase,
                 locationDisplay: location,
                 locationSort: location.localizedLowercase,
@@ -247,29 +270,59 @@ struct SkillTable: View {
                 harnessCount: coverage
             )
         }
-        return items.sorted(using: order + [KeyPathComparator(\SkillTableItem.nameSort)])
+        let comparators = order + [KeyPathComparator(\SkillTableItem.nameSort)]
+        let sorted = items.sorted(using: comparators)
+        guard model.search.trimmingCharacters(in: .whitespaces).isEmpty else { return sorted }
+        return SkillTableItem.grouped(sorted).sorted(using: comparators)
+    }
+
+    private func nameCell(_ item: SkillTableItem, shareable: Bool) -> some View {
+        HStack(spacing: 6) {
+            if let children = item.children {
+                Image(systemName: "folder.fill")
+                    .foregroundStyle(Color.accentColor)
+                Text(item.name).fontWeight(.medium)
+                Text(children.count, format: .number)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            } else if let row = item.row {
+                Text(item.name)
+                if !shareable, let reason = row.entry.lockReason {
+                    Image(systemName: "lock.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .help(reason)
+                }
+                if row.duplicate {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .help(shareable
+                            ? "Another shareable skill uses the same folder name."
+                            : "Another skill with this folder name is visible to this harness.")
+                }
+            }
+        }
+    }
+
+    private var skillSelection: Binding<Set<String>> {
+        Binding(
+            get: { model.selection },
+            set: { ids in model.selection = ids.filter { !$0.hasPrefix("provider:") } }
+        )
     }
 
     private var shareableTable: some View {
-        @Bindable var model = model
-        return Table(sortedItems(using: shareableSortOrder, includeCoverage: true), selection: $model.selection, sortOrder: $shareableSortOrder) {
+        Table(sortedItems(using: shareableSortOrder, includeCoverage: true), children: \.children, selection: skillSelection, sortOrder: $shareableSortOrder) {
             TableColumn("Name", value: \.nameSort) { item in
-                HStack(spacing: 6) {
-                    Text(item.row.entry.name)
-                    if item.row.duplicate {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                            .help("Another shareable skill uses the same folder name.")
-                    }
-                }
+                nameCell(item, shareable: true)
             }
             TableColumn("Source", value: \.sourceSort) { item in
                 Text(item.sourceDisplay)
                     .foregroundStyle(.secondary)
-                    .help(item.row.entry.resolvedPath ?? item.row.entry.entryPath)
+                    .help(item.row?.entry.resolvedPath ?? item.row?.entry.entryPath ?? "")
             }
             TableColumn("Harnesses", value: \.harnessCount) { item in
-                SharedCoverageBadge(nativeCount: item.harnessCount)
+                if item.row != nil { SharedCoverageBadge(nativeCount: item.harnessCount) }
             }
             .width(min: 90, ideal: 110)
         }
@@ -301,31 +354,17 @@ struct SkillTable: View {
     }
 
     private var table: some View {
-        @Bindable var model = model
-        return Table(sortedItems(using: locationSortOrder, includeCoverage: false), selection: $model.selection, sortOrder: $locationSortOrder) {
+        Table(sortedItems(using: locationSortOrder, includeCoverage: false), children: \.children, selection: skillSelection, sortOrder: $locationSortOrder) {
             TableColumn("Name", value: \.nameSort) { item in
-                HStack(spacing: 6) {
-                    Text(item.row.entry.name)
-                    if let reason = item.row.entry.lockReason {
-                        Image(systemName: "lock.fill")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .help(reason)
-                    }
-                    if item.row.duplicate {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                            .help("Another skill with this folder name is visible to this harness.")
-                    }
-                }
+                nameCell(item, shareable: false)
             }
             TableColumn("Location", value: \.locationSort) { item in
                 Text(item.locationDisplay)
                     .foregroundStyle(.secondary)
-                    .help(item.row.entry.entryPath)
+                    .help(item.row?.entry.entryPath ?? "")
             }
             TableColumn("Kind", value: \.kindSort) { item in
-                KindBadge(row: item.row)
+                if let row = item.row { KindBadge(row: row) }
             }
             .width(min: 90, ideal: 110)
         }

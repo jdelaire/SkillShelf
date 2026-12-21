@@ -226,7 +226,13 @@ public enum SkillScanner {
             }
         }
         let protectionIndex = ProtectionIndex(guarded: roots.filter { $0.kind != .user }, layout: layout)
-        let entries = roots.flatMap { scanRoot($0, protectionIndex: protectionIndex, layout: layout) }
+        let providers = ProviderResolver(
+            agentsSkills: layout.agentsSkills,
+            lock: FileManager.default.contents(atPath: layout.agentsLock)
+        )
+        let entries = roots.flatMap {
+            scanRoot($0, protectionIndex: protectionIndex, providers: providers, layout: layout)
+        }
         let files = InstructionFiles()
         let environment = ProcessInfo.processInfo.environment
         var prompts: [HarnessID: [PromptPart]] = [:]
@@ -241,7 +247,7 @@ public enum SkillScanner {
         )
     }
 
-    private static func scanRoot(_ root: Root, protectionIndex: ProtectionIndex, layout: Layout) -> [SkillEntry] {
+    private static func scanRoot(_ root: Root, protectionIndex: ProtectionIndex, providers: ProviderResolver, layout: Layout) -> [SkillEntry] {
         let files = FileManager.default
         guard let names = try? files.contentsOfDirectory(atPath: root.path) else { return [] }
         var entries: [SkillEntry] = []
@@ -261,6 +267,7 @@ public enum SkillScanner {
                 .flatMap { files.contents(atPath: $0 + "/SKILL.md") }
                 .map { Frontmatter.parse(String(decoding: $0, as: UTF8.self)) } ?? [:]
             let protection = resolved.map { protectionIndex.protection(for: $0) } ?? .none
+            let description = fields["description"] ?? ""
             entries.append(SkillEntry(
                 root: root,
                 folderName: folder,
@@ -268,11 +275,14 @@ public enum SkillScanner {
                 linkDestination: destination,
                 resolvedPath: resolved,
                 name: fields["name"] ?? folder,
-                description: fields["description"] ?? "",
+                description: description,
                 protection: protection,
                 lockReason: DeletePlanner.lockReason(
                     root: root, entryPath: entryPath, isSymlink: destination != nil,
                     resolvedPath: resolved, protection: protection, layout: layout
+                ),
+                provider: providers.provider(
+                    root: root, folderName: folder, resolvedPath: resolved, description: description
                 )
             ))
         }

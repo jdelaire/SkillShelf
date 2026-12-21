@@ -158,6 +158,7 @@ public struct SkillEntry: Sendable, Hashable, Identifiable {
     public let description: String
     public let protection: Protection
     public let lockReason: String?
+    public let provider: String?
 
     public var id: String { entryPath }
     public var isDeletable: Bool { lockReason == nil }
@@ -173,7 +174,8 @@ public struct SkillEntry: Sendable, Hashable, Identifiable {
         name: String,
         description: String,
         protection: Protection,
-        lockReason: String? = nil
+        lockReason: String? = nil,
+        provider: String? = nil
     ) {
         self.root = root
         self.folderName = folderName
@@ -184,6 +186,7 @@ public struct SkillEntry: Sendable, Hashable, Identifiable {
         self.description = description
         self.protection = protection
         self.lockReason = lockReason
+        self.provider = provider
     }
 }
 

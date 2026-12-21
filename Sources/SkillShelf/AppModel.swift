@@ -111,6 +111,7 @@ final class AppModel {
         guard !query.isEmpty else { return base }
         return base.filter {
             $0.entry.name.localizedCaseInsensitiveContains(query)
+                || $0.entry.provider?.localizedCaseInsensitiveContains(query) == true
                 || $0.entry.description.localizedCaseInsensitiveContains(query)
                 || $0.entry.entryPath.localizedCaseInsensitiveContains(query)
         }
