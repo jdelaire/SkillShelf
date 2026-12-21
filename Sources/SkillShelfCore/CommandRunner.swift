@@ -134,7 +134,7 @@ public actor LoginShellRunner: CommandRunning {
     }
 
     @concurrent
-    private static func launch(
+    static func launch(
         _ executable: String,
         _ arguments: [String],
         _ environment: [String: String],

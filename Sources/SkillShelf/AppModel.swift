@@ -6,6 +6,7 @@ enum SidebarItem: Hashable {
     case all
     case shareable
     case installations
+    case updates
     case harness(HarnessID)
     case prompts(HarnessID)
 }
@@ -60,6 +61,7 @@ final class AppModel {
     private let runner: any CommandRunning
     private let mutator: Mutator
     let prompts: PromptState
+    let updates = SkillUpdateState()
 
     var snapshot = Snapshot.empty {
         didSet { updateDuplicates() }
@@ -206,7 +208,7 @@ final class AppModel {
         switch sidebar {
         case .harness(let harness): base = snapshot.rows(for: harness)
         case .shareable: base = snapshot.shareableRows()
-        case .installations, .prompts: base = []
+        case .updates, .installations, .prompts: base = []
         case .all, nil: base = snapshot.allRows()
         }
         let query = search.trimmingCharacters(in: .whitespaces)
@@ -322,7 +324,7 @@ final class AppModel {
                 visibleIDs = Set(snapshot.rows(for: harness).map(\.id))
             case .shareable:
                 visibleIDs = Set(snapshot.shareableRows().map(\.id))
-            case .installations, .prompts:
+            case .updates, .installations, .prompts:
                 visibleIDs = []
             case .all, nil:
                 visibleIDs = Set(snapshot.entries.map(\.id))

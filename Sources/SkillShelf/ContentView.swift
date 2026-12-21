@@ -6,6 +6,7 @@ struct ContentView: View {
 
     var body: some View {
         @Bindable var model = model
+        @Bindable var updates = model.updates
         NavigationSplitView {
             List(selection: $model.sidebar) {
                 Label("All locations", systemImage: "folder")
@@ -14,6 +15,9 @@ struct ContentView: View {
                 Label("Shareable", systemImage: "square.and.arrow.up.on.square")
                     .badge(model.hasLoadedSnapshot ? model.snapshot.shareableRows().count : 0)
                     .tag(SidebarItem.shareable)
+                Label("Updates", systemImage: "arrow.down.circle")
+                    .badge(model.updates.availableCount)
+                    .tag(SidebarItem.updates)
                 Label("Installations", systemImage: "square.grid.2x2")
                     .badge(model.hasLoadedSnapshot ? model.installedHarnessCount : 0)
                     .tag(SidebarItem.installations)
@@ -37,6 +41,8 @@ struct ContentView: View {
             Group {
                 if case .prompts(let harness) = model.sidebar {
                     PromptPartList(harness: harness)
+                } else if model.sidebar == .updates {
+                    SkillUpdatesTable()
                 } else if model.sidebar == .installations {
                     HarnessInstallationsTable()
                 } else {
@@ -51,6 +57,8 @@ struct ContentView: View {
                 } else {
                     ContentUnavailableView("No prompt selected", systemImage: "text.alignleft")
                 }
+            } else if model.sidebar == .updates {
+                SkillUpdateDetail()
             } else if model.sidebar == .installations {
                 if let harness = model.installationSelection {
                     HarnessInstallationDetail(harness: harness)
@@ -72,15 +80,20 @@ struct ContentView: View {
                 ScanStatusIndicator()
             }
             ToolbarItemGroup {
-                Button {
-                    Task { await model.refresh() }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
+                if model.sidebar != .updates {
+                    Button {
+                        Task { await model.refresh() }
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                    }
+                    .help("Refresh (⌘R)")
+                    .disabled(model.isScanning)
                 }
-                .help("Refresh (⌘R)")
-                .disabled(model.isScanning)
                 if case .prompts = model.sidebar {
                     SearchField(text: $model.search, prompt: "Search prompts")
+                        .frame(width: 220)
+                } else if model.sidebar == .updates {
+                    SearchField(text: $updates.query, prompt: "Search skills or sources")
                         .frame(width: 220)
                 } else if model.sidebar == .installations {
                     SearchField(text: $model.search, prompt: "Search harnesses")
@@ -116,6 +129,13 @@ struct ContentView: View {
                         .frame(width: 220)
                 }
             }
+        }
+        .onChange(of: model.isScanning) { _, scanning in
+            if !scanning { Task { await model.updates.inventoryChanged(model) } }
+        }
+        .task(id: model.hasCompletedFullScan) {
+            guard model.hasCompletedFullScan else { return }
+            await model.updates.schedule(model)
         }
         .sheet(isPresented: $model.reviewingDuplicates, onDismiss: model.compareDuplicates) {
             DuplicateReview()

@@ -26,7 +26,12 @@ struct SkillShelfApp: App {
                 CheckForUpdatesButton(updater: updater)
             }
             CommandGroup(after: .toolbar) {
-                Button("Refresh") { Task { await model.refresh() } }
+                Button("Refresh") {
+                    Task {
+                        if model.sidebar == .updates { await model.updates.check(model) }
+                        else { await model.refresh() }
+                    }
+                }
                     .keyboardShortcut("r", modifiers: .command)
             }
         }
