@@ -60,9 +60,77 @@ final class AppModel {
     private let mutator: Mutator
     let prompts: PromptState
 
-    var snapshot = Snapshot.empty
+    var snapshot = Snapshot.empty {
+        didSet { updateDuplicates() }
+    }
+    private(set) var duplicateGroups: [DuplicateGroup] = []
+    private(set) var reviewedKeys = Set(UserDefaults.standard.stringArray(forKey: "reviewedDuplicates") ?? [])
+    var reviewingDuplicates = false
+    var focusedDuplicate: String?
+    var pendingComparison: String?
+
+    private(set) var reviewedEntryIDs: Set<String> = []
+
+    private func updateReviewedEntries() {
+        reviewedEntryIDs = Set(duplicateGroups.filter { reviewedKeys.contains($0.reviewKey) }
+            .flatMap { $0.entries.map(\.id) })
+    }
+
+    private func updateDuplicates() {
+        switch sidebar {
+        case .harness(let harness): duplicateGroups = snapshot.duplicateGroups(for: harness)
+        case .shareable: duplicateGroups = snapshot.duplicateGroups(for: nil)
+        default: duplicateGroups = []
+        }
+        updateReviewedEntries()
+    }
+
+    var warnings: [DuplicateGroup] {
+        duplicateGroups.filter { !reviewedKeys.contains($0.reviewKey) }
+    }
+
+    func reviewDuplicates(for entry: SkillEntry? = nil) {
+        focusedDuplicate = entry.flatMap { skill in
+            duplicateGroups.first { $0.entries.contains(skill) }?.id
+        } ?? warnings.first?.id ?? duplicateGroups.first?.id
+        reviewingDuplicates = true
+    }
+
+    func setReviewed(_ groups: [DuplicateGroup], reviewed: Bool) {
+        let keys = groups.map(\.reviewKey)
+        if reviewed { reviewedKeys.formUnion(keys) } else { reviewedKeys.subtract(keys) }
+        updateReviewedEntries()
+        UserDefaults.standard.set(Array(reviewedKeys), forKey: "reviewedDuplicates")
+    }
+
+    func compareDuplicates() {
+        defer { pendingComparison = nil }
+        guard let group = duplicateGroups.first(where: { $0.reviewKey == pendingComparison && $0.canOrganize }) else { return }
+        requestOrganize(entries: group.entries, keepRedundantLinks: false)
+    }
+
+    func removeRedundantLink(_ entry: SkillEntry) async {
+        guard canMutate, !isScanning else { return }
+        await refresh()
+        guard canMutate, duplicateGroups.contains(where: { $0.removableLinks.contains(entry) }),
+              case .options(let options) = DeletePlanner.plan(for: entry, in: snapshot, layout: layout),
+              let option = options.first(where: {
+                  guard case .trash(let items, nil) = $0.action else { return false }
+                  return items.count == 1 && items[0].path == entry.entryPath && items[0].linkDestination != nil
+              }) else {
+            errorMessage = "The link or its alternatives changed. Review the updated locations."
+            return
+        }
+        await perform(option)
+    }
+
     var sidebar: SidebarItem? = .all {
-        didSet { if sidebar != oldValue { selection.removeAll() } }
+        didSet {
+            if sidebar != oldValue {
+                selection.removeAll()
+                updateDuplicates()
+            }
+        }
     }
     var selection: Set<String> = []
     var installationSelection: HarnessID?

@@ -86,6 +86,17 @@ struct ContentView: View {
                     SearchField(text: $model.search, prompt: "Search harnesses")
                         .frame(width: 220)
                 } else {
+                    if !model.duplicateGroups.isEmpty {
+                        Button { model.reviewDuplicates() } label: {
+                            let count = model.warnings.count
+                            HStack(spacing: 4) {
+                                Image(systemName: count == 0 ? "checkmark.circle" : "exclamationmark.triangle")
+                                if count > 0 { Text(count, format: .number).monospacedDigit() }
+                            }
+                            .accessibilityLabel("Review duplicates")
+                        }
+                        .help("Review duplicates (\(model.warnings.count) warnings)")
+                    }
                     SkillActions(entries: model.selectedEntries)
                     Button {
                         model.requestOrganize()
@@ -99,11 +110,14 @@ struct ContentView: View {
                 }
             }
         }
+        .sheet(isPresented: $model.reviewingDuplicates, onDismiss: model.compareDuplicates) {
+            DuplicateReview()
+        }
         .sheet(item: $model.deleteRequest) { DeleteSheet(request: $0) }
         .sheet(item: $model.pushRequest) { PushSheet(request: $0) }
         .sheet(item: $model.organizeRequest) { OrganizeSheet(request: $0) }
         .alert("Something went wrong", isPresented: Binding(
-            get: { model.errorMessage != nil },
+            get: { !model.reviewingDuplicates && model.errorMessage != nil },
             set: { if !$0 { model.errorMessage = nil } }
         )) {
             Button("OK") { model.errorMessage = nil }
@@ -293,12 +307,14 @@ struct SkillTable: View {
                         .foregroundStyle(.secondary)
                         .help(reason)
                 }
-                if row.duplicate {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                        .help(shareable
-                            ? "Another shareable skill uses the same folder name."
-                            : "Another skill with this folder name is visible to this harness.")
+                if row.duplicate, !model.reviewedEntryIDs.contains(row.id) {
+                    Button { model.reviewDuplicates(for: row.entry) } label: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Review duplicates for \(item.name)")
+                    .help("Review duplicate locations for \(item.name)")
                 }
             }
         }

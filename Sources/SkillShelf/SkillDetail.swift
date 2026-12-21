@@ -13,6 +13,15 @@ struct SkillDetail: View {
                     Text(entry.name).font(.title2.weight(.semibold))
                     KindBadge(row: row)
                 }
+                if row.duplicate {
+                    Button { model.reviewDuplicates(for: entry) } label: {
+                        if model.reviewedEntryIDs.contains(row.id) {
+                            Label("Duplicate reviewed", systemImage: "checkmark.circle")
+                        } else {
+                            Label("Review duplicate locations…", systemImage: "exclamationmark.triangle")
+                        }
+                    }
+                }
                 if let reason = entry.lockReason {
                     Label(reason, systemImage: "lock.fill")
                         .font(.callout)

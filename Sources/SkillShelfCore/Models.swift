@@ -201,6 +201,7 @@ public struct HarnessRow: Sendable, Hashable, Identifiable {
 public struct Snapshot: Sendable {
     public let generation: Int
     public let entries: [SkillEntry]
+    let requiredLinks: Set<String>
     public let harnessRoots: [HarnessID: [HarnessRoot]]
     public let notes: [String]
     public let visible: [HarnessID: Set<String>]
@@ -222,6 +223,7 @@ public struct Snapshot: Sendable {
     ) {
         self.generation = generation
         self.entries = entries
+        requiredLinks = Self.requiredLinks(in: entries)
         self.harnessRoots = harnessRoots
         self.notes = notes
         self.visible = visible
