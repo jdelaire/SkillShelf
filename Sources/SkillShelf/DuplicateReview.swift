@@ -75,6 +75,12 @@ struct DuplicateReview: View {
                 }
                 Spacer()
                 if model.isScanning || model.isWorking { ProgressView().controlSize(.small) }
+                Button("Move all duplicates…") {
+                    model.pendingBulkMove = true
+                    dismiss()
+                }
+                .help("Review moves across all harnesses, including skills outside this list")
+                .disabled(!model.canMutate || model.isScanning)
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             .padding(14)

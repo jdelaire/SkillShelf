@@ -86,6 +86,13 @@ struct ContentView: View {
                     SearchField(text: $model.search, prompt: "Search harnesses")
                         .frame(width: 220)
                 } else {
+                    if model.sidebar == .all {
+                        Button { model.reviewingBulkMove = true } label: {
+                            Label("Move all duplicates…", systemImage: "square.stack.3d.up")
+                        }
+                        .help("Review duplicate skills across all harnesses and move them to ~/.agents/skills")
+                        .disabled(!model.canMutate || model.isScanning)
+                    }
                     if !model.duplicateGroups.isEmpty {
                         Button { model.reviewDuplicates() } label: {
                             let count = model.warnings.count
@@ -113,11 +120,12 @@ struct ContentView: View {
         .sheet(isPresented: $model.reviewingDuplicates, onDismiss: model.compareDuplicates) {
             DuplicateReview()
         }
+        .sheet(isPresented: $model.reviewingBulkMove) { BulkMoveSheet() }
         .sheet(item: $model.deleteRequest) { DeleteSheet(request: $0) }
         .sheet(item: $model.pushRequest) { PushSheet(request: $0) }
         .sheet(item: $model.organizeRequest) { OrganizeSheet(request: $0) }
         .alert("Something went wrong", isPresented: Binding(
-            get: { !model.reviewingDuplicates && model.errorMessage != nil },
+            get: { !model.reviewingDuplicates && !model.reviewingBulkMove && model.errorMessage != nil },
             set: { if !$0 { model.errorMessage = nil } }
         )) {
             Button("OK") { model.errorMessage = nil }

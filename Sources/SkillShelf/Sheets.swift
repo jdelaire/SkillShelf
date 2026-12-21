@@ -448,10 +448,11 @@ struct OrganizeSheet: View {
     }
 }
 
-private struct OrganizeConflictRow: View {
+struct OrganizeConflictRow: View {
     @Environment(AppModel.self) private var model
     let conflict: OrganizeConflict
     let selectedPath: String?
+    var resolve: ((String?) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -466,7 +467,11 @@ private struct OrganizeConflictRow: View {
                 Spacer()
                 Picker("", selection: Binding(
                     get: { selectedPath ?? "" },
-                    set: { model.setOrganizeResolution(name: conflict.name, path: $0.isEmpty ? nil : $0) }
+                    set: { value in
+                        let path = value.isEmpty ? nil : value
+                        if let resolve { resolve(path) }
+                        else { model.setOrganizeResolution(name: conflict.name, path: path) }
+                    }
                 )) {
                     Text("Skip").tag("")
                     ForEach(conflict.candidates) { candidate in
@@ -511,7 +516,7 @@ private struct OrganizeConflictRow: View {
     }
 }
 
-private struct OrganizeActionRow: View {
+struct OrganizeActionRow: View {
     @Environment(AppModel.self) private var model
     let item: OrganizeItem
 

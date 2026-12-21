@@ -855,3 +855,116 @@ public enum OrganizePlanner {
         }
     }
 }
+
+extension OrganizePlanner {
+    public static func bulkDuplicates(
+        in snapshot: Snapshot,
+        layout: Layout,
+        resolutions: [String: String?] = [:]
+    ) -> OrganizePlan {
+        guard !snapshot.isPartial else {
+            return OrganizePlan(items: [], conflicts: [], selectedResolutions: [:], externalCount: 0, alreadyOrganizedCount: 0)
+        }
+        let agents = Paths.canonical(layout.agentsSkills) ?? layout.agentsSkills
+        var grouped: [String: [SkillEntry]] = [:]
+        for entry in snapshot.entries {
+            guard entry.root.kind == .user, entry.protection == .none, let resolved = entry.resolvedPath,
+                  (resolved as NSString).lastPathComponent == entry.folderName
+            else { continue }
+            grouped[entry.folderName, default: []].append(entry)
+        }
+        let names = grouped.keys.sorted {
+            let cmp = $0.localizedCaseInsensitiveCompare($1)
+            return cmp == .orderedSame ? $0 < $1 : cmp == .orderedAscending
+        }
+
+        var items: [OrganizeItem] = []
+        var conflicts: [OrganizeConflict] = []
+        var selected: [String: String] = [:]
+        var external = 0
+        var alreadyOrganized = 0
+        var claimed: [String] = []
+
+        for name in names {
+            let candidates = (grouped[name] ?? []).sorted { $0.entryPath < $1.entryPath }
+            guard candidates.count > 1, let first = candidates.first else { continue }
+            let targets = Set(candidates.compactMap(\.resolvedPath))
+            guard !targets.allSatisfy({ Paths.isInside($0, agents) }) else { continue }
+            let owned = targets.filter { DeletePlanner.userRootFolder(at: $0, snapshot)?.isDeletable == true }
+            let externals = targets.filter { isExternalSource($0, in: snapshot) }
+
+            func skip(_ reason: String) {
+                items.append(OrganizeItem(entry: first, action: .skip(reason: reason)))
+            }
+
+            let destination = layout.agentsSkills + "/" + name
+            if !owned.isEmpty, (try? FileManager.default.destinationOfSymbolicLink(atPath: destination)) != nil {
+                skip("\(layout.display(destination)) is already a link. Review its target before moving this skill.")
+                continue
+            }
+            if !owned.isEmpty && !externals.isEmpty {
+                skip("\(name) mixes skill folders with links to a folder outside the skill roots.")
+                continue
+            }
+            if externals.count > 1 {
+                skip("\(name) links to several folders outside the skill roots.")
+                continue
+            }
+            if owned.count + externals.count != targets.count {
+                skip("\(name) has a location that cannot be moved safely.")
+                continue
+            }
+            if let source = externals.first, !canMoveExternal(source, layout: layout) {
+                skip("\(layout.display(source)) cannot be moved to \(layout.display(layout.agentsSkills + "/" + name)).")
+                continue
+            }
+
+            let plan = OrganizePlanner.plan(
+                in: snapshot,
+                layout: layout,
+                entries: candidates,
+                keepRedundantLinks: true,
+                resolutions: resolutions[name].map { [name: $0] } ?? [:],
+                allowExternalMove: true,
+                requireVersionChoice: true
+            )
+            let touched = touchedPaths(plan).map { $0.lowercased() }
+            let overlaps = touched.contains { path in
+                claimed.contains { Paths.isInside(path, $0) || Paths.isInside($0, path) }
+            }
+            if overlaps {
+                skip("\(name) overlaps another skill being moved.")
+                continue
+            }
+            claimed.append(contentsOf: touched)
+            items.append(contentsOf: plan.items)
+            conflicts.append(contentsOf: plan.conflicts)
+            selected.merge(plan.selectedResolutions) { current, _ in current }
+            external += plan.externalCount
+            alreadyOrganized += plan.alreadyOrganizedCount
+        }
+
+        return OrganizePlan(
+            items: items,
+            conflicts: conflicts,
+            selectedResolutions: selected,
+            externalCount: external,
+            alreadyOrganizedCount: alreadyOrganized
+        )
+    }
+
+    static func touchedPaths(_ plan: OrganizePlan) -> [String] {
+        var paths = plan.conflicts.flatMap { [$0.destination] + $0.candidates.map(\.path) }
+        for item in plan.items {
+            switch item.action {
+            case .move(let source, let destination, _, let duplicates, let links):
+                paths += [source.path, destination] + duplicates.map(\.expectation.path) + links.map(\.path)
+            case .deduplicate(let keeper, let duplicates, let links):
+                paths += [keeper.path] + duplicates.map(\.expectation.path) + links.map(\.path)
+            case .skip:
+                paths.append(item.entry.entryPath)
+            }
+        }
+        return paths
+    }
+}

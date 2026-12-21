@@ -69,6 +69,8 @@ final class AppModel {
     var reviewingDuplicates = false
     var focusedDuplicate: String?
     var pendingComparison: String?
+    var pendingBulkMove = false
+    var reviewingBulkMove = false
 
     private(set) var reviewedEntryIDs: Set<String> = []
 
@@ -105,6 +107,12 @@ final class AppModel {
     }
 
     func compareDuplicates() {
+        if pendingBulkMove {
+            pendingBulkMove = false
+            pendingComparison = nil
+            reviewingBulkMove = true
+            return
+        }
         defer { pendingComparison = nil }
         guard let pendingComparison else { return }
         organizeRequest = sharedMoveRequest(key: pendingComparison)
@@ -435,6 +443,7 @@ final class AppModel {
         do {
             let outcome = try await mutator.perform(plan)
             organizeRequest = nil
+            reviewingBulkMove = false
             var parts: [String] = []
             if outcome.moved > 0 { parts.append("Moved \(outcome.moved) skill\(outcome.moved == 1 ? "" : "s") to ~/.agents/skills") }
             if outcome.trashedDuplicates > 0 { parts.append("trashed \(outcome.trashedDuplicates) duplicate\(outcome.trashedDuplicates == 1 ? "" : "s")") }
